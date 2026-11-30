@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync/atomic"
@@ -66,11 +67,23 @@ func (s *guardedStore) wrapContext(ctx context.Context, name string) (context.Co
 // additionally logs the ones that cross the slow-query threshold. Because it
 // is the single helper every method calls, instrumenting it here gives every
 // Store operation a metric without duplicating recording at each call site.
+//
+// Cancellations (context.Canceled or context.DeadlineExceeded) are recorded
+// with outcome="cancelled" and are not counted in queryErrors. A cancelled
+// query is not a server fault: the work stopped because the caller no longer
+// needed the result, not because the store malfunctioned. Folding
+// cancellations into "error" would inflate the error rate and burn error
+// budget for client-side events such as request timeouts and disconnects.
 func (s *guardedStore) logSlowQuery(ctx context.Context, name string, start time.Time, err error) {
 	outcome := "success"
 	if err != nil {
-		outcome = "error"
-		s.queryErrors.Add(1)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// Caller abandoned the request; this is not a server fault.
+			outcome = "cancelled"
+		} else {
+			outcome = "error"
+			s.queryErrors.Add(1)
+		}
 	}
 	duration := time.Since(start)
 	attr := AttributionFromContext(ctx)
@@ -92,7 +105,12 @@ func (s *guardedStore) logSlowQuery(ctx context.Context, name string, start time
 		"duration", duration,
 		"error", err,
 	)
-	s.options.Logger.Warn("slow store query", attrs...)
+	if outcome == "cancelled" {
+		// Log at Info: a cancelled slow query is not a server problem.
+		s.options.Logger.Info("cancelled store query", attrs...)
+	} else {
+		s.options.Logger.Warn("slow store query", attrs...)
+	}
 }
 
 func (s *guardedStore) UpsertEvents(ctx context.Context, events []Event) (int64, error) {
