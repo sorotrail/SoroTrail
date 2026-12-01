@@ -231,10 +231,10 @@ var metricCatalogue = []metricSpec{
 		Name: "sorotrail_db_operations_total", Scope: scopeGlobal, Kind: "counter",
 		Labels: []metricLabel{
 			{Name: "operation", Values: "store.<Store method> — the same fixed table as sorotrail_db_query_duration_seconds"},
-			{Name: "outcome", Values: "success | error"},
+			{Name: "outcome", Values: "success | error | cancelled"},
 		},
-		Help:    "Total store operations, labelled by operation and outcome (success | error).",
-		Meaning: "Count of guarded Store calls. Errors are counted separately from successes so a failing backend is a direct query rather than something inferred by subtracting histograms.",
+		Help:    "Total store operations, labelled by operation and outcome (success | error | cancelled).",
+		Meaning: "Count of guarded Store calls. Errors are counted separately from successes so a failing backend is a direct query rather than something inferred by subtracting histograms. A call abandoned by its caller (client disconnect or caller deadline) is counted as cancelled, not error, so it does not inflate the server error rate; hitting the store's own server-side timeout is still an error.",
 		touch:   func() { DBOperationsTotal.WithLabelValues("store.QueryEvents", "success") },
 	},
 	{
@@ -269,7 +269,7 @@ var metricCatalogue = []metricSpec{
 			{Name: "originator", Values: "matched HTTP route pattern (e.g. GET /events/{id}) or background worker id (ingester | pruner | auditor | archiver | reconciler | webhook | unknown)"},
 			{Name: "operation", Values: "store.<Store method> — the same fixed table as sorotrail_db_query_duration_seconds"},
 			{Name: "tenant", Values: "default, or an opaque hashed tenant bucket (t_<8hex>) capped at 64 series with overflow folded into other"},
-			{Name: "outcome", Values: "success | error"},
+			{Name: "outcome", Values: "success | error | cancelled"},
 		},
 		Help:    "Total database queries attributed by originator, operation, tenant, and outcome.",
 		Meaning: "Counts database queries per originating route/background job and opaque tenant bucket, separating cheap high-frequency endpoints from rare expensive ones.",

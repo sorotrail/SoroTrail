@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync/atomic"
@@ -57,20 +58,52 @@ func (s *guardedStore) finishCall(ctx context.Context, name string, start time.T
 	s.logSlowQuery(ctx, name, start, err)
 }
 
+// errStoreTimeout is the cancellation cause attached to the guard's own
+// per-operation deadline. It lets logSlowQuery tell a query the server cut
+// off for running too long (a server-side fault) apart from one the caller
+// abandoned (a client disconnect or the caller's own deadline).
+var errStoreTimeout = errors.New("store operation exceeded the guarded store timeout")
+
 func (s *guardedStore) wrapContext(ctx context.Context, name string) (context.Context, context.CancelFunc) {
 	ctx = context.WithValue(ctx, queryNameContextKey{}, name)
-	return context.WithTimeout(ctx, s.options.Timeout)
+	return context.WithTimeoutCause(ctx, s.options.Timeout, errStoreTimeout)
+}
+
+// isCallerCancellation reports whether err means the caller stopped waiting
+// rather than the store failing. A context error caused by the guard's own
+// timeout is excluded: that deadline is the server-side bound on a query, so
+// hitting it means the query was too slow, which is a server fault.
+func isCallerCancellation(ctx context.Context, err error) bool {
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	return !errors.Is(context.Cause(ctx), errStoreTimeout)
 }
 
 // logSlowQuery records every wrapped operation's duration and outcome, and
 // additionally logs the ones that cross the slow-query threshold. Because it
 // is the single helper every method calls, instrumenting it here gives every
 // Store operation a metric without duplicating recording at each call site.
+//
+// Caller cancellations (context.Canceled or context.DeadlineExceeded that did
+// not come from the guard's own timeout) are recorded with
+// outcome="cancelled" and are not counted in queryErrors. A cancelled query
+// is not a server fault: the work stopped because the caller no longer
+// needed the result, not because the store malfunctioned. Folding
+// cancellations into "error" would inflate the error rate and burn error
+// budget for client-side events such as request timeouts and disconnects.
+// A query cut off by the guard's own timeout stays an error, because that
+// deadline is the server's bound on how long a query may run.
 func (s *guardedStore) logSlowQuery(ctx context.Context, name string, start time.Time, err error) {
 	outcome := "success"
 	if err != nil {
-		outcome = "error"
-		s.queryErrors.Add(1)
+		if isCallerCancellation(ctx, err) {
+			// Caller abandoned the request; this is not a server fault.
+			outcome = "cancelled"
+		} else {
+			outcome = "error"
+			s.queryErrors.Add(1)
+		}
 	}
 	duration := time.Since(start)
 	attr := AttributionFromContext(ctx)
@@ -92,7 +125,12 @@ func (s *guardedStore) logSlowQuery(ctx context.Context, name string, start time
 		"duration", duration,
 		"error", err,
 	)
-	s.options.Logger.Warn("slow store query", attrs...)
+	if outcome == "cancelled" {
+		// Log at Info: a cancelled slow query is not a server problem.
+		s.options.Logger.Info("cancelled store query", attrs...)
+	} else {
+		s.options.Logger.Warn("slow store query", attrs...)
+	}
 }
 
 func (s *guardedStore) UpsertEvents(ctx context.Context, events []Event) (int64, error) {

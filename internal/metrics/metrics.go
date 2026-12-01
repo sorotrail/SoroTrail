@@ -138,10 +138,12 @@ var (
 	// outcome. The operation label is a fixed enum of Store method names and
 	// never a contract id, so cardinality is bounded. Errors are counted
 	// separately from successes so a failing backend is a direct query rather
-	// than something inferred by subtracting histograms.
+	// than something inferred by subtracting histograms. Cancellations are
+	// reported as "cancelled" rather than "error" so that client disconnects
+	// and request timeouts do not inflate the server error rate.
 	DBOperationsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "sorotrail_db_operations_total",
-		Help: "Total store operations, labelled by operation and outcome (success | error).",
+		Help: "Total store operations, labelled by operation and outcome (success | error | cancelled).",
 	}, []string{"operation", "outcome"})
 
 	// DBAttributedCostSeconds records cumulative database wall-clock time
