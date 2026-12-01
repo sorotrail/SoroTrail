@@ -268,3 +268,27 @@ func TestGuardedStore_CancellationNotCountedInQueryErrors(t *testing.T) {
 	assert.Equal(t, uint64(0), stats.QueryErrors,
 		"a cancelled query must not increment the QueryErrors counter")
 }
+
+// TestGuardedStore_OwnTimeoutIsStillAnError verifies that a query cut off by
+// the guarded store's own server-side timeout is not mistaken for a caller
+// cancellation: the deadline is the server's bound on a query, so hitting it
+// is a server fault and must stay on the error outcome.
+func TestGuardedStore_OwnTimeoutIsStillAnError(t *testing.T) {
+	errorBefore := testutil.ToFloat64(metrics.DBOperationsTotal.WithLabelValues("store.QueryEvents", "error"))
+	cancelledBefore := testutil.ToFloat64(metrics.DBOperationsTotal.WithLabelValues("store.QueryEvents", "cancelled"))
+
+	g := NewGuardedStore(&testGuardedStore{}, GuardedStoreOptions{
+		Timeout:            10 * time.Millisecond,
+		SlowQueryThreshold: time.Hour,
+		Logger:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	_, _, err := g.QueryEvents(context.Background(), EventFilter{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	assert.Equal(t, errorBefore+1,
+		testutil.ToFloat64(metrics.DBOperationsTotal.WithLabelValues("store.QueryEvents", "error")),
+		"hitting the guarded store's own timeout must count as an error")
+	assert.Equal(t, cancelledBefore,
+		testutil.ToFloat64(metrics.DBOperationsTotal.WithLabelValues("store.QueryEvents", "cancelled")),
+		"hitting the guarded store's own timeout is not a caller cancellation")
+}
