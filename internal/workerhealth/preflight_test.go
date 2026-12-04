@@ -399,3 +399,56 @@ func TestVerifyRPCNetworkOnStartup(t *testing.T) {
 	err = VerifyRPCNetworkOnStartup(context.Background(), rpcSrv.Client(), []string{"http://127.0.0.1:1"}, "testnet")
 	require.NoError(t, err)
 }
+
+func TestEffectiveRPCURLs(t *testing.T) {
+	t.Run("rpc urls in priority order, empty entries dropped, trimmed", func(t *testing.T) {
+		cfg := config.Config{
+			RPCURL:  "https://fallback.example.com",
+			RPCURLS: []string{" https://soroban-testnet.stellar.org ", "", "https://soroban-testnet-backup.stellar.org", "   "},
+		}
+		require.Equal(t, []string{
+			"https://soroban-testnet.stellar.org",
+			"https://soroban-testnet-backup.stellar.org",
+		}, EffectiveRPCURLs(cfg))
+	})
+
+	t.Run("rpc urls take priority over fallback single url", func(t *testing.T) {
+		cfg := config.Config{
+			RPCURL:  "https://fallback.example.com",
+			RPCURLS: []string{"https://primary.example.com"},
+		}
+		assert.Equal(t, []string{"https://primary.example.com"}, EffectiveRPCURLs(cfg))
+	})
+
+	t.Run("falls back to single rpc url when rpc urls unset", func(t *testing.T) {
+		cfg := config.Config{RPCURL: " https://solo.example.com ", RPCURLS: nil}
+		assert.Equal(t, []string{"https://solo.example.com"}, EffectiveRPCURLs(cfg))
+	})
+
+	t.Run("falls back to single rpc url when rpc urls are all empty", func(t *testing.T) {
+		cfg := config.Config{RPCURL: "https://solo.example.com", RPCURLS: []string{"", "   "}}
+		assert.Equal(t, []string{"https://solo.example.com"}, EffectiveRPCURLs(cfg))
+	})
+
+	t.Run("returns nil when no rpc endpoint is configured", func(t *testing.T) {
+		assert.Nil(t, EffectiveRPCURLs(config.Config{}))
+	})
+}
+
+func TestRunPreflight_RPC_NoEndpointConfigured(t *testing.T) {
+	report := RunPreflight(context.Background(), PreflightOptions{
+		Checks: []string{CheckRPC},
+		LoadConfig: func() (config.Config, error) {
+			return config.Config{}, nil
+		},
+	})
+
+	assert.Equal(t, StatusFailed, report.Status)
+	assert.Equal(t, ExitDependencyError, report.ExitCode)
+	require.Len(t, report.Checks, 1)
+	rpcRes := report.Checks[0]
+	assert.Equal(t, CheckRPC, rpcRes.Name)
+	assert.Equal(t, StatusFailed, rpcRes.Status)
+	assert.Equal(t, "no RPC endpoint configured", rpcRes.Error)
+	assert.NotEmpty(t, rpcRes.Remediation)
+}
