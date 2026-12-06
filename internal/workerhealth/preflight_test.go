@@ -452,3 +452,48 @@ func TestRunPreflight_RPC_NoEndpointConfigured(t *testing.T) {
 	assert.Equal(t, "no RPC endpoint configured", rpcRes.Error)
 	assert.NotEmpty(t, rpcRes.Remediation)
 }
+
+func TestRedactEndpointURL(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "redacts password and keeps username, host, path and query",
+			raw:  "https://rpcuser:s3cret@rpc.example.com/soroban?network=testnet",
+			want: "https://rpcuser:%2A%2A%2A@rpc.example.com/soroban?network=testnet",
+		},
+		{
+			name: "endpoint without credentials is unchanged",
+			raw:  "https://rpc.example.com/soroban",
+			want: "https://rpc.example.com/soroban",
+		},
+		{
+			name: "username without password is unchanged",
+			raw:  "https://rpcuser@rpc.example.com",
+			want: "https://rpcuser@rpc.example.com",
+		},
+		{
+			name: "empty value stays empty",
+			raw:  "   ",
+			want: "",
+		},
+		{
+			name: "trimmed when no credentials are present",
+			raw:  "  https://rpc.example.com  ",
+			want: "https://rpc.example.com",
+		},
+		{
+			name: "malformed url falls back to redacting the whole userinfo",
+			raw:  "http://user:pass@exa mple.com",
+			want: "http://***@exa mple.com",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, RedactEndpointURL(tt.raw))
+		})
+	}
+}
