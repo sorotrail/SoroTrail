@@ -6,7 +6,7 @@ RUN go mod download
 COPY . .
 RUN go build -o /mockrpc ./cmd/mockrpc
 
-FROM alpine:3.24
+FROM alpine:3.25
 COPY --from=build /mockrpc /mockrpc
 EXPOSE 8081
 ENTRYPOINT ["/mockrpc"]
