@@ -26,7 +26,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 	-ldflags="-s -w -X github.com/sorotrail/sorotrail/internal/buildinfo.Version=$VERSION -X github.com/sorotrail/sorotrail/internal/buildinfo.Commit=$COMMIT -X github.com/sorotrail/sorotrail/internal/buildinfo.BuildDate=$BUILD_DATE" \
 	-o /out/sorotrail ./cmd/sorotrail
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 # OCI image metadata, so `docker inspect` reports where an image came from and
 # what went into it. The publish workflow also sets these keys through
@@ -51,7 +51,7 @@ LABEL org.opencontainers.image.title="sorotrail" \
 	org.opencontainers.image.licenses="Apache-2.0"
 
 # Runtime base, pinned by digest for the reason given at the top of the file.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache ca-certificates && adduser -D -u 10001 sorotrail
 USER sorotrail
 COPY --from=build /out/sorotrail /usr/local/bin/sorotrail
