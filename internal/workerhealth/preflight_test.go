@@ -497,3 +497,58 @@ func TestRedactEndpointURL(t *testing.T) {
 		})
 	}
 }
+
+func TestRedactDatabaseTarget(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "postgres url keeps host, port and database but drops credentials and query",
+			raw:  "postgres://sorotrail:topsecret@db.example.com:5432/sorotrail?sslmode=require",
+			want: "db.example.com:5432/sorotrail",
+		},
+		{
+			name: "postgres url without a database path returns the host",
+			raw:  "postgres://db.example.com",
+			want: "db.example.com",
+		},
+		{
+			name: "sqlite url returns the file path",
+			raw:  "sqlite:///var/lib/sorotrail/sorotrail.db",
+			want: "/var/lib/sorotrail/sorotrail.db",
+		},
+		{
+			name: "sqlite url strips query parameters",
+			raw:  "sqlite:///tmp/app.db?cache=shared",
+			want: "/tmp/app.db",
+		},
+		{
+			name: "bare sqlite file path is recognised",
+			raw:  "/data/sorotrail.db",
+			want: "/data/sorotrail.db",
+		},
+		{
+			name: "in-memory sqlite stays in-memory",
+			raw:  ":memory:",
+			want: ":memory:",
+		},
+		{
+			name: "empty target reports localhost",
+			raw:  "",
+			want: "localhost",
+		},
+		{
+			name: "malformed url falls back to endpoint redaction",
+			raw:  "postgres://user:pass@exa mple.com/db",
+			want: "postgres://***@exa mple.com/db",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, RedactDatabaseTarget(tt.raw))
+		})
+	}
+}
