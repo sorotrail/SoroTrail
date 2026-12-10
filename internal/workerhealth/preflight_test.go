@@ -552,3 +552,62 @@ func TestRedactDatabaseTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestParseCheckSelection(t *testing.T) {
+	tests := []struct {
+		name    string
+		specs   []string
+		want    []string
+		wantErr string
+	}{
+		{
+			name:  "empty selection returns every check in canonical order",
+			specs: nil,
+			want:  AllCheckNames(),
+		},
+		{
+			name:  "comma separated entries, aliases, case and whitespace are normalized",
+			specs: []string{" RPC,db ", "s3"},
+			want:  []string{CheckDatabase, CheckRPC, CheckArchive},
+		},
+		{
+			name:  "object-storage alias maps to archive",
+			specs: []string{"object-storage"},
+			want:  []string{CheckArchive},
+		},
+		{
+			name:  "duplicates are collapsed and canonical order is preserved",
+			specs: []string{"rpc", "rpc,config"},
+			want:  []string{CheckConfig, CheckRPC},
+		},
+		{
+			name:  "blank entries are skipped",
+			specs: []string{"", " , ", "retention"},
+			want:  []string{CheckRetention},
+		},
+		{
+			name:    "unknown check returns a helpful error",
+			specs:   []string{"rpc,loud"},
+			wantErr: `unknown check "loud"`,
+		},
+		{
+			name:    "selection with only separators is rejected",
+			specs:   []string{" , "},
+			wantErr: "at least one check name must be specified",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseCheckSelection(tt.specs)
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
