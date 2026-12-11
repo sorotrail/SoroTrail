@@ -611,3 +611,32 @@ func TestParseCheckSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestAllCheckNames(t *testing.T) {
+	want := []string{
+		CheckConfig,
+		CheckDatabase,
+		CheckMigrations,
+		CheckRPC,
+		CheckArchive,
+		CheckRetention,
+	}
+
+	got := AllCheckNames()
+	assert.Equal(t, want, got, "checks must be returned in canonical order")
+
+	t.Run("every name is unique and non-empty", func(t *testing.T) {
+		seen := make(map[string]bool, len(got))
+		for _, name := range got {
+			assert.NotEmpty(t, name)
+			assert.False(t, seen[name], "duplicate check name %q", name)
+			seen[name] = true
+		}
+	})
+
+	t.Run("each call returns a fresh copy", func(t *testing.T) {
+		first := AllCheckNames()
+		first[0] = "tampered"
+		assert.Equal(t, want, AllCheckNames(), "mutating a returned slice must not affect later calls")
+	})
+}
