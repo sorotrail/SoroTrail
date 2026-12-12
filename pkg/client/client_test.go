@@ -341,3 +341,41 @@ func TestClientDetectsStaleCursorErrors(t *testing.T) {
 		})
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestWithHTTPClient(t *testing.T) {
+	t.Run("custom http client is used for requests", func(t *testing.T) {
+		calls := 0
+		hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			calls++
+			return http.DefaultTransport.RoundTrip(req)
+		})}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"events":[],"cursor":""}`))
+		}))
+		defer server.Close()
+
+		c := client.New(server.URL, client.WithHTTPClient(hc))
+		_, err := c.ListEvents(context.Background(), client.ListEventsParams{ContractID: "contract-1"})
+		require.NoError(t, err)
+		assert.Equal(t, 1, calls, "the supplied client's transport must serve the request")
+	})
+
+	t.Run("transport errors are surfaced to the caller", func(t *testing.T) {
+		sentinel := errors.New("transport unavailable")
+		hc := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, sentinel
+		})}
+
+		c := client.New("http://example.invalid", client.WithHTTPClient(hc))
+		_, err := c.ListEvents(context.Background(), client.ListEventsParams{ContractID: "contract-1"})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, sentinel)
+	})
+}
