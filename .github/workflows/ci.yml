@@ -173,7 +173,15 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-plain-
       - name: Fuzz the input parsers (short)
-        run: make fuzz FUZZTIME=3s
+        # The fuzz corpus lives in GOCACHE, which the cache step above restores
+        # (and carries forward via restore-keys even when go.sum changes). Over
+        # many runs it grows until gathering baseline coverage no longer fits in
+        # the short FUZZTIME budget, which the engine reports as a hard
+        # "context deadline exceeded" failure. Reset the corpus to the committed
+        # seeds so every run starts from the same small, bounded size.
+        run: |
+          go clean -fuzzcache
+          make fuzz FUZZTIME=3s
 
   # Branch protection on main requires a status check named `test`. A matrix
   # job never reports that name — it reports `test (15)` and `test (16)` —
