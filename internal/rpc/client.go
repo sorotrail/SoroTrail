@@ -139,11 +139,8 @@ func IsLedgerOutOfRange(err error) bool {
 }
 
 // HTTPClient talks JSON-RPC 2.0 over HTTP POST, with a request-rate cap for
-
 // public endpoints and automatic fallback for servers that don't support
-
 // xdrFormat: "json".
-
 type HTTPClient struct {
 	url        string
 	httpClient *http.Client
