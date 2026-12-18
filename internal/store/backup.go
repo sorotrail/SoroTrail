@@ -147,6 +147,7 @@ type WatchedContractBackupRow struct {
 	AddedAt    string `json:"added_at"`
 }
 
+// ContractCursorBackupRow is the backup representation of a contract ingestion cursor.
 type ContractCursorBackupRow struct {
 	ContractID         string `json:"contract_id"`
 	LastIngestedLedger int64  `json:"last_ingested_ledger"`
