@@ -236,6 +236,7 @@ type APIKeyBackupRow struct {
 	RevokedAt *string `json:"revoked_at,omitempty"`
 }
 
+// TenantBackupRow represents a serialized tenant record in a store backup.
 type TenantBackupRow struct {
 	ID                  int64    `json:"id"`
 	Name                string   `json:"name"`
@@ -248,12 +249,14 @@ type TenantBackupRow struct {
 	CreatedAt           string   `json:"created_at"`
 }
 
+// TenantContractGrantBackupRow represents a serialized tenant contract grant in a store backup.
 type TenantContractGrantBackupRow struct {
 	TenantID   int64  `json:"tenant_id"`
 	ContractID string `json:"contract_id"`
 	GrantedAt  string `json:"granted_at"`
 }
 
+// TenantWatchedContractBackupRow represents a serialized tenant watched-contract entry in a store backup.
 type TenantWatchedContractBackupRow struct {
 	TenantID   int64  `json:"tenant_id"`
 	Network    string `json:"network"`
@@ -261,6 +264,7 @@ type TenantWatchedContractBackupRow struct {
 	AddedAt    string `json:"added_at"`
 }
 
+// TenantAPIKeyBackupRow represents a serialized tenant API key record in a store backup.
 type TenantAPIKeyBackupRow struct {
 	ID         int64   `json:"id"`
 	TenantID   int64   `json:"tenant_id"`
