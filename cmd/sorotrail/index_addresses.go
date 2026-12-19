@@ -169,6 +169,8 @@ type addressIndexer struct {
 	progress  *Progress
 }
 
+// Run pages through stored events in ledger order, extracts addresses, and
+// upserts them into the address index until the range is complete or ctx ends.
 func (a *addressIndexer) Run(ctx context.Context) (addressIndexSummary, error) {
 	started := time.Now()
 	summary := addressIndexSummary{}
