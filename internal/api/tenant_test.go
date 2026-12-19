@@ -1080,6 +1080,30 @@ func TestParseAPIKeyForBootstrapMatchesGeneration(t *testing.T) {
 	assert.Equal(t, prefix, gotPrefix)
 	assert.Equal(t, digest, gotDigest,
 		"the bootstrap path must derive the same digest the API does, or the key would not authenticate")
+
+	t.Run("edge cases", func(t *testing.T) {
+		tests := []struct {
+			name string
+			key  string
+		}{
+			{"empty input", ""},
+			{"missing scheme", prefix + "_secret"},
+			{"wrong scheme", "xx_" + prefix + "_secret"},
+			{"short prefix", "st_short_secret"},
+			{"missing secret", "st_" + prefix + "_"},
+			{"missing prefix", "st__secret"},
+			{"hyphen separator", strings.ReplaceAll(plaintext, "_", "-")},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				gotPrefix, gotDigest, ok := ParseAPIKeyForBootstrap(tt.key)
+				assert.False(t, ok, "should reject %q", tt.key)
+				assert.Empty(t, gotPrefix)
+				assert.Nil(t, gotDigest)
+			})
+		}
+	})
 }
 
 // A handler that builds its own filter, bypassing filterFromQuery, must

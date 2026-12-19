@@ -28,6 +28,12 @@ We welcome contributors and expect all participants to follow our
 [Code of Conduct](CODE_OF_CONDUCT.md). To report a security issue, use the
 private channel described in [SECURITY.md](SECURITY.md).
 
+Run the unit tests before you open a pull request:
+
+```sh
+make test
+```
+
 ## Quickstart
 text
 
@@ -47,6 +53,12 @@ docker run --rm -p 8080:8080 \
 Pin a specific release with a version tag instead of `latest`, e.g.
 `ghcr.io/sorotrail/sorotrail:v1.2.0`. See [Configuration](#configuration) for
 the full list of environment variables.
+
+Check that the container is serving requests:
+
+```sh
+curl -s http://localhost:8080/health
+```
 
 ### Docker Compose (full stack)
 
