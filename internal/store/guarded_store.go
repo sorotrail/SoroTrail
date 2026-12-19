@@ -12,6 +12,7 @@ import (
 	"github.com/sorotrail/sorotrail/internal/requestid"
 )
 
+// GuardedStoreOptions configures timeouts, slow-query logging, and circuit breaking for a guarded Store.
 type GuardedStoreOptions struct {
 	Timeout            time.Duration
 	SlowQueryThreshold time.Duration
@@ -28,6 +29,7 @@ type guardedStore struct {
 
 type queryNameContextKey struct{}
 
+// NewGuardedStore wraps base with query timeouts, slow-query logging, and optional circuit breaking.
 func NewGuardedStore(base Store, opts GuardedStoreOptions) Store {
 	if base == nil {
 		return nil
