@@ -14,10 +14,12 @@ type Metadata struct {
 	IsToken  bool
 }
 
+// RPCClient fetches contract token metadata from the RPC endpoint.
 type RPCClient interface {
 	GetMetadata(ctx context.Context, contractID string) (Metadata, error)
 }
 
+// MetadataStore caches resolved contract metadata.
 type MetadataStore interface {
 	Get(contractID string) (Metadata, bool)
 	Put(contractID string, m Metadata, t time.Time)
