@@ -87,6 +87,7 @@ type Replayer struct {
 	opts    Options
 }
 
+// New creates a new Replayer with the given store, decoder, logger, and options.
 func New(st Store, dec decode.Decoder, log *slog.Logger, opts Options) *Replayer {
 	opts.applyDefaults()
 	return &Replayer{store: st, decoder: dec, log: log, opts: opts}
