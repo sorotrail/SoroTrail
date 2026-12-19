@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -146,4 +147,13 @@ func TestProgress_EstimatedRemaining(t *testing.T) {
 	out := buf.String()
 	// When total is set and rate > 0, ETA should be shown.
 	assert.Contains(t, out, "eta ", "should show estimated time remaining")
+}
+
+func ExampleNewProgress() {
+	var buf bytes.Buffer
+	p := NewProgress("backfill", 0, WithProgressWriter(&buf))
+	p.SetTotal(100)
+	fmt.Println(p != nil)
+	// Output:
+	// true
 }
