@@ -12,6 +12,7 @@ import (
 	"time"
 )
 
+// Client is the Horizon API used to list contract transactions.
 type Client interface {
 	ListContractTransactions(ctx context.Context, contractID, cursor string, limit int, includeFailed bool) (TransactionsResponse, error)
 }

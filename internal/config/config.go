@@ -41,6 +41,7 @@ var networks = map[string]NetworkConfig{
 	"futurenet": {Name: "futurenet", RPCURL: "https://rpc-futurenet.stellar.org", Passphrase: "Test SDF Future Network ; October 2022"},
 }
 
+// NetworkConfigFor returns the built-in configuration for name, matched case-insensitively after trimming spaces.
 func NetworkConfigFor(name string) (NetworkConfig, bool) {
 	c, ok := networks[strings.ToLower(strings.TrimSpace(name))]
 	return c, ok
