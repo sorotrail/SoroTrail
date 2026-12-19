@@ -273,6 +273,8 @@ type contractsAPIKeyTransport struct {
 	base http.RoundTripper
 }
 
+// RoundTrip clones the request, adds the X-API-Key header when configured,
+// and forwards it to the underlying RoundTripper.
 func (t contractsAPIKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
 	if t.key != "" {
