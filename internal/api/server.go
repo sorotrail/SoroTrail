@@ -64,6 +64,7 @@ var (
 	prn      *pruner.Pruner
 )
 
+// SetPruner registers the Pruner for the API server.
 func SetPruner(p *pruner.Pruner) {
 	prunerMu.Lock()
 	prn = p
@@ -91,6 +92,7 @@ var (
 	rpcCounter   *rpc.CountingClient
 )
 
+// SetRPCCounter registers the CountingClient so /stats can expose per-method RPC error totals.
 func SetRPCCounter(c *rpc.CountingClient) {
 	rpcCounterMu.Lock()
 	rpcCounter = c
@@ -117,6 +119,7 @@ var (
 	ing        *ingester.Ingester
 )
 
+// SetIngester registers the Ingester so /stats can surface its adaptive poll interval.
 func SetIngester(i *ingester.Ingester) {
 	ingesterMu.Lock()
 	ing = i
