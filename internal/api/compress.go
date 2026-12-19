@@ -90,6 +90,8 @@ func (b *boundedDecompressedReader) init() error {
 	return b.initErr
 }
 
+// Read decompresses bytes from the request body and returns an error when the
+// decompressed stream exceeds the configured byte limit.
 func (b *boundedDecompressedReader) Read(p []byte) (int, error) {
 	if err := b.init(); err != nil {
 		return 0, err

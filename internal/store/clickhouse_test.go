@@ -320,6 +320,35 @@ func TestClickHouse_PingHonorsContextDeadline(t *testing.T) {
 // a wall clock stepping backwards) must still stamp strictly newer
 // ReplacingMergeTree versions, otherwise FINAL may collapse back onto the
 // older resume position.
+// TestClickHouse_GetAddressSummary asserts that ClickHouse refuses address
+// summary lookups explicitly. It covers the zero-value and configured stores
+// across valid and empty addresses, and verifies that no partial summary is
+// returned with the refusal.
+func TestClickHouse_GetAddressSummary(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name    string
+		address string
+		store   *ClickHouse
+	}{
+		{"zero store with contract address", contractA, &ClickHouse{}},
+		{"configured store with account address", "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF", &ClickHouse{cfg: clickHouseConfig{host: "localhost"}}},
+		{"empty address", "", &ClickHouse{}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.store.GetAddressSummary(ctx, tc.address)
+			require.Error(t, err, "GetAddressSummary must refuse on ClickHouse")
+			assert.ErrorIs(t, err, ErrUnsupported,
+				"the refusal must wrap ErrUnsupported so callers can map it")
+			assert.Equal(t, AddressSummary{}, got,
+				"a refused lookup must not return a partial summary")
+		})
+	}
+}
+
 func TestClickHouseIngestionStateVersionIsMonotonic(t *testing.T) {
 	base := time.Date(2026, 10, 19, 8, 0, 0, 0, time.UTC)
 
