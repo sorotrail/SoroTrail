@@ -141,6 +141,7 @@ type BackupTables struct {
 	Events                      []EventBackupRow                       `json:"events,omitempty"`
 }
 
+// WatchedContractBackupRow is the backup representation of a watched contract.
 type WatchedContractBackupRow struct {
 	Network    string `json:"network"`
 	ContractID string `json:"contract_id"`
@@ -163,12 +164,14 @@ type IngestionStateBackupRow struct {
 	LastSuccessfulPoll *string `json:"last_successful_poll,omitempty"`
 }
 
+// AuditStateBackupRow is the backup representation of an audit state record.
 type AuditStateBackupRow struct {
 	Network               string `json:"network"`
 	VerifiedThroughLedger int64  `json:"verified_through_ledger"`
 	UpdatedAt             string `json:"updated_at"`
 }
 
+// AuditFindingBackupRow is the backup representation of an audit finding record.
 type AuditFindingBackupRow struct {
 	ID              int64   `json:"id"`
 	Network         string  `json:"network"`
