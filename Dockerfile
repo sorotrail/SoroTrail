@@ -12,7 +12,7 @@
 
 # Build stage runs on the build host's native platform and cross-compiles,
 # so multi-arch builds don't pay for QEMU-emulated Go compilation.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:f92b6ef800e499660581efdabdf25d9d817a9d124eaf900924f0504e7e27e12d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -22,11 +22,11 @@ ARG VERSION=unknown
 ARG COMMIT=unknown
 ARG BUILD_DATE=unknown
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-	go build \
-	-ldflags="-X github.com/sorotrail/sorotrail/internal/buildinfo.Version=$VERSION -X github.com/sorotrail/sorotrail/internal/buildinfo.Commit=$COMMIT -X github.com/sorotrail/sorotrail/internal/buildinfo.BuildDate=$BUILD_DATE" \
+	go build -trimpath -buildvcs=false \
+	-ldflags="-s -w -X github.com/sorotrail/sorotrail/internal/buildinfo.Version=$VERSION -X github.com/sorotrail/sorotrail/internal/buildinfo.Commit=$COMMIT -X github.com/sorotrail/sorotrail/internal/buildinfo.BuildDate=$BUILD_DATE" \
 	-o /out/sorotrail ./cmd/sorotrail
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 # OCI image metadata, so `docker inspect` reports where an image came from and
 # what went into it. The publish workflow also sets these keys through
@@ -51,7 +51,7 @@ LABEL org.opencontainers.image.title="sorotrail" \
 	org.opencontainers.image.licenses="Apache-2.0"
 
 # Runtime base, pinned by digest for the reason given at the top of the file.
-FROM alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache ca-certificates && adduser -D -u 10001 sorotrail
 USER sorotrail
 COPY --from=build /out/sorotrail /usr/local/bin/sorotrail

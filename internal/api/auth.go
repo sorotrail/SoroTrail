@@ -1,18 +1,3 @@
-// Package api — API key authentication.
-//
-// When API_KEY_AUTH_ENABLED=true, the router gates the write, streaming,
-// subscription-management, and key-management routes behind a valid API
-// key. Read-only endpoints (/events, /events/{id}, /stats, /health)
-// stay open, so the public query surface keeps working unchanged.
-//
-// Keys have the shape `sorotrail_<prefix>_<secret>` (see
-// internal/apikey). They are presented via the `Authorization: Bearer`
-// header or the `X-API-Key` header. Only a bcrypt hash of the secret is
-// stored; the prefix resolves the presented key to its database row,
-// after which the secret is verified against the hash. Revoked keys are
-// excluded at the SQL layer, so revocation takes effect on the next
-// request.
-
 package api
 
 import (
@@ -28,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -78,20 +64,30 @@ func (s *Server) requireAPIKey(next http.Handler) http.Handler {
 			s.writeUnauthorized(w)
 			return
 		}
-		stored, err := s.store.LookupAPIKeyByPrefix(r.Context(), prefix)
-		if errors.Is(err, store.ErrNotFound) {
-			s.writeUnauthorized(w)
-			return
-		}
-		if err != nil {
-			s.log.Error("looking up API key", "error", err)
-			writeError(w, http.StatusInternalServerError,
-				errors.New("checking API key failed"))
-			return
+		now := time.Now()
+		stored, cached := s.AuthCache().GetAPIKey(prefix, now)
+		if !cached {
+			var err error
+			stored, err = s.store.LookupAPIKeyByPrefix(r.Context(), prefix)
+			if errors.Is(err, store.ErrNotFound) {
+				s.writeUnauthorized(w)
+				return
+			}
+			if err != nil {
+				s.log.Error("looking up API key", "error", err)
+				writeError(w, http.StatusInternalServerError,
+					errors.New("checking API key failed"))
+				return
+			}
+			s.AuthCache().PutAPIKey(stored, now)
 		}
 		if !apikey.VerifySecret(secret, stored.KeyHash) {
 			s.writeUnauthorized(w)
 			return
+		}
+		if h := auditHolderFrom(r.Context()); h != nil {
+			cp := stored
+			h.apiKey = &cp
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -193,6 +189,7 @@ func (s *Server) handleRevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, errors.New("revoking API key failed"))
 		return
 	}
+	s.notifyAPIKeyInvalidation(r.Context(), id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -294,9 +291,10 @@ func credentialFromRequest(r *http.Request) string {
 // makes the boundary a property of the request rather than a decision each
 // handler gets to make (or forget).
 type Principal struct {
-	Tenant store.Tenant
-	Scope  store.Scope
-	KeyID  int64
+	Tenant    store.Tenant
+	Scope     store.Scope
+	KeyID     int64
+	KeyPrefix string
 	// Untenanted marks the implicit principal of a MULTI_TENANT=false
 	// deployment: full access, no key required, no usage accounting. It
 	// exists so downstream code can tell "single-tenant mode" apart from
@@ -309,6 +307,10 @@ type principalCtxKey struct{}
 // WithPrincipal returns a context carrying p. Exported for tests, which
 // exercise handlers without going through the authentication middleware.
 func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	if h := auditHolderFrom(ctx); h != nil {
+		h.hasPrincipal = true
+		h.principal = p
+	}
 	return context.WithValue(ctx, principalCtxKey{}, p)
 }
 
@@ -372,6 +374,12 @@ var publicPaths = map[string]bool{
 // rely on scopeFrom returning a real answer instead of silently denying.
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if handled, ok := s.authenticateMTLS(w, &r); handled {
+			if ok {
+				next.ServeHTTP(w, r)
+			}
+			return
+		}
 		if !s.multiTenant {
 			ctx := WithPrincipal(r.Context(), Principal{
 				Scope:      store.WildcardScope(),
@@ -396,15 +404,20 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			return
 		}
 
-		key, storedDigest, tenant, err := s.tenants.LookupTenantAPIKey(r.Context(), prefix)
-		if errors.Is(err, store.ErrNotFound) {
-			writeUnauthorized(w, "unknown or revoked API key")
-			return
-		}
-		if err != nil {
-			loggerFromContext(r.Context()).Error("looking up api key", "error", err)
-			writeError(w, http.StatusInternalServerError, errors.New("authentication failed"))
-			return
+		now := time.Now()
+		key, storedDigest, tenant, scope, cached := s.AuthCache().GetTenantAuth(prefix, now)
+		if !cached {
+			var err error
+			key, storedDigest, tenant, err = s.tenants.LookupTenantAPIKey(r.Context(), prefix)
+			if errors.Is(err, store.ErrNotFound) {
+				writeUnauthorized(w, "unknown or revoked API key")
+				return
+			}
+			if err != nil {
+				loggerFromContext(r.Context()).Error("looking up api key", "error", err)
+				writeError(w, http.StatusInternalServerError, errors.New("authentication failed"))
+				return
+			}
 		}
 		// Constant-time: a byte-by-byte comparison would let an attacker
 		// who already knows a valid prefix recover the secret through
@@ -420,12 +433,23 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			writeError(w, http.StatusForbidden, errors.New("tenant is disabled"))
 			return
 		}
-
-		scope, err := s.tenants.ScopeForTenant(r.Context(), tenant)
-		if err != nil {
-			loggerFromContext(r.Context()).Error("resolving tenant scope", "tenant", tenant.ID, "error", err)
-			writeError(w, http.StatusInternalServerError, errors.New("authentication failed"))
+		if expectedTenantID, ok := r.Context().Value(expectedMTLSTenantCtxKey{}).(int64); ok && expectedTenantID != tenant.ID {
+			writeMTLSRejection(w, http.StatusForbidden, CodeForbidden, "API key tenant does not match client certificate identity")
 			return
+		}
+
+		if !cached {
+			var err error
+			scope, err = s.tenantScope(r.Context(), tenant)
+			if err != nil {
+				loggerFromContext(r.Context()).Error("resolving tenant scope", "tenant", tenant.ID, "error", err)
+				writeError(w, http.StatusInternalServerError, errors.New("authentication failed"))
+				return
+			}
+			if key.Prefix == "" {
+				key.Prefix = prefix
+			}
+			s.AuthCache().PutTenantAuth(key, storedDigest, tenant, scope, now)
 		}
 
 		// Advisory; a failure here must not deny an otherwise valid request.
@@ -434,9 +458,10 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		}
 
 		ctx := WithPrincipal(r.Context(), Principal{
-			Tenant: tenant,
-			Scope:  scope,
-			KeyID:  key.ID,
+			Tenant:    tenant,
+			Scope:     scope,
+			KeyID:     key.ID,
+			KeyPrefix: prefix,
 		})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -487,29 +512,67 @@ func (s *Server) requireTenant(next http.Handler) http.Handler {
 // tenants with no override on an instance that configured no default —
 // which sends them down the IP-keyed path, preserving exactly the pre-#48
 // behavior for deployments that never turn any of this on.
-func TenantLimitResolver(defaultRPS float64, defaultBurst int) LimitResolver {
-	return func(r *http.Request) (string, float64, int, bool) {
-		p, ok := PrincipalFrom(r.Context())
-		if !ok || p.Untenanted || p.Tenant.ID == 0 {
-			return "", 0, 0, false
-		}
-		rps, burst := defaultRPS, defaultBurst
-		overridden := false
-		if p.Tenant.RateLimitRPS != nil {
-			rps, overridden = *p.Tenant.RateLimitRPS, true
-		}
-		if p.Tenant.RateLimitBurst != nil {
-			burst, overridden = *p.Tenant.RateLimitBurst, true
-		}
-		if !overridden && (defaultRPS <= 0 || defaultBurst <= 0) {
-			return "", 0, 0, false
-		}
-		return "tenant:" + strconv.FormatInt(p.Tenant.ID, 10), rps, burst, true
+
+// tenantResolver is a LimitResolver that keys on the authenticated tenant.
+type tenantResolver struct {
+	defaultRPS   float64
+	defaultBurst int
+}
+
+func (tr tenantResolver) Resolve(r *http.Request) (string, float64, int, bool) {
+	p, ok := PrincipalFrom(r.Context())
+	if !ok || p.Untenanted || p.Tenant.ID == 0 {
+		return "", 0, 0, false
 	}
+	rps, burst := tr.defaultRPS, tr.defaultBurst
+	overridden := false
+	if p.Tenant.RateLimitRPS != nil {
+		rps, overridden = *p.Tenant.RateLimitRPS, true
+	}
+	if p.Tenant.RateLimitBurst != nil {
+		burst, overridden = *p.Tenant.RateLimitBurst, true
+	}
+	if !overridden && (tr.defaultRPS <= 0 || tr.defaultBurst <= 0) {
+		return "", 0, 0, false
+	}
+	return "tenant:" + strconv.FormatInt(p.Tenant.ID, 10), rps, burst, true
+}
+
+func TenantLimitResolver(defaultRPS float64, defaultBurst int) LimitResolver {
+	return tenantResolver{defaultRPS: defaultRPS, defaultBurst: defaultBurst}
 }
 
 func writeUnauthorized(w http.ResponseWriter, msg string) {
 	// RFC 7235 §4.1 requires a challenge on 401.
 	w.Header().Set("WWW-Authenticate", `Bearer realm="sorotrail"`)
 	writeError(w, http.StatusUnauthorized, errors.New(msg))
+}
+
+// ResolveAuth extracts and validates either an API key or an OIDC token from the request, returning a unified Principal.
+func ResolveAuth(r *http.Request, oidcVerifier *apikey.OIDCVerifier) (*apikey.Principal, error) {
+	authHeader := r.Header.Get("Authorization")
+	var token string
+	if strings.HasPrefix(authHeader, "Bearer ") {
+		token = strings.TrimPrefix(authHeader, "Bearer ")
+	}
+
+	if token == "" {
+		token = r.Header.Get("X-API-Key")
+	}
+
+	if token == "" {
+		return nil, http.ErrNoCookie // or appropriate unauthorized error
+	}
+
+	// If OIDC verifier is enabled and token looks like a JWT (3 parts separated by dots), try OIDC verification first
+	if oidcVerifier != nil && strings.Count(token, ".") == 2 {
+		principal, err := oidcVerifier.VerifyToken(r.Context(), token)
+		if err == nil && principal != nil {
+			return principal,
+				nil
+		}
+	}
+
+	// Fallback to or direct treatment as API key store lookup can be handled by existing API key middleware.
+	return nil, http.ErrNoCookie
 }

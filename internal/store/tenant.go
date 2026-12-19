@@ -35,8 +35,23 @@ type Tenant struct {
 	// MaxWatchedContracts caps how many contracts this tenant may add to
 	// the ingestion watch list. Nil means unlimited, still subject to the
 	// instance-wide cap.
-	MaxWatchedContracts *int      `json:"max_watched_contracts,omitempty"`
-	CreatedAt           time.Time `json:"created_at"`
+	MaxWatchedContracts *int `json:"max_watched_contracts,omitempty"`
+	// RetentionMaxAgeSeconds is the tenant's own event-retention horizon.
+	// Nil inherits the instance default. Because events are shared between
+	// tenants, this is what the tenant is entitled to, not a promise that
+	// rows are deleted at exactly this age: see tenant_retention.go.
+	RetentionMaxAgeSeconds *int64    `json:"retention_max_age_seconds,omitempty"`
+	CreatedAt              time.Time `json:"created_at"`
+}
+
+// RetentionOverride returns the tenant's retention horizon as a duration,
+// or nil when it inherits the instance default.
+func (t Tenant) RetentionOverride() *time.Duration {
+	if t.RetentionMaxAgeSeconds == nil || *t.RetentionMaxAgeSeconds <= 0 {
+		return nil
+	}
+	d := time.Duration(*t.RetentionMaxAgeSeconds) * time.Second
+	return &d
 }
 
 // TenantAPIKey is a credential belonging to a tenant. The secret itself is never
@@ -57,25 +72,33 @@ type TenantAPIKey struct {
 
 // TenantUsage is one tenant's accumulated consumption for a UTC day.
 type TenantUsage struct {
-	TenantID      int64     `json:"tenant_id"`
-	Day           time.Time `json:"day"`
-	Requests      int64     `json:"requests"`
-	EventsServed  int64     `json:"events_served"`
-	StreamSeconds int64     `json:"stream_seconds"`
+	TenantID        int64     `json:"tenant_id"`
+	Day             time.Time `json:"day"`
+	Requests        int64     `json:"requests"`
+	EventsServed    int64     `json:"events_served"`
+	StreamSeconds   int64     `json:"stream_seconds"`
+	QueryDurationMs int64     `json:"query_duration_ms"`
+	EventsIngested  int64     `json:"events_ingested"`
+	RowsStored      int64     `json:"rows_stored"`
+	BytesExported   int64     `json:"bytes_exported"`
 }
 
 // UsageDelta is an increment to a tenant's usage counters. The API server
 // accumulates these in memory and flushes them in batches.
 type UsageDelta struct {
-	Requests      int64
-	EventsServed  int64
-	StreamSeconds int64
+	Requests        int64
+	EventsServed    int64
+	StreamSeconds   int64
+	QueryDurationMs int64
+	EventsIngested  int64
+	RowsStored      int64
+	BytesExported   int64
 }
 
 // Empty reports whether the delta would change nothing, so a flush can skip
 // writing it.
 func (d UsageDelta) Empty() bool {
-	return d.Requests == 0 && d.EventsServed == 0 && d.StreamSeconds == 0
+	return d.Requests == 0 && d.EventsServed == 0 && d.StreamSeconds == 0 && d.QueryDurationMs == 0 && d.EventsIngested == 0 && d.RowsStored == 0 && d.BytesExported == 0
 }
 
 // TenantStore is the multi-tenancy persistence boundary. It is deliberately
@@ -115,6 +138,18 @@ type TenantStore interface {
 	RemoveTenantWatchedContract(ctx context.Context, tenantID int64, network, contractID string) error
 	// ListTenantWatchedContracts returns just this tenant's claims on network.
 	ListTenantWatchedContracts(ctx context.Context, tenantID int64, network string) ([]string, error)
+	// CountTenantWatchedContracts returns how many contracts the tenant holds
+	// on its watch list across every network. It is the figure
+	// AddTenantWatchedContract compares with the tenant's own cap, counted by
+	// the same query, so a reported headroom and an enforced limit cannot
+	// disagree.
+	CountTenantWatchedContracts(ctx context.Context, tenantID int64) (int, error)
+	// CountInstanceWatchedContracts returns the size of the union
+	// AddTenantWatchedContract compares with the instance-wide cap: distinct
+	// (network, contract_id) pairs across the global watch list and every
+	// tenant's. It is aggregate data about all tenants, so only the operator
+	// view may expose it as a number.
+	CountInstanceWatchedContracts(ctx context.Context) (int, error)
 
 	// CreateTenantAPIKey stores the digest of secret and returns the key record.
 	CreateTenantAPIKey(ctx context.Context, tenantID int64, name, prefix string, digest []byte) (TenantAPIKey, error)

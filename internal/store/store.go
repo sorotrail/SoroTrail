@@ -122,11 +122,12 @@ type DecodedEventResponse struct {
 // the decoded columns currently stored for it. It is used by the replay
 // engine (internal/replay) to re-derive Topics and Value from the raw XDR.
 type DecodedEvent struct {
-	ID          string
-	ContractID  string
-	Ledger      int64
-	Network     string
-	RawTopicXDR []string
+	ID             string
+	ContractID     string
+	Ledger         int64
+	Network        string
+	RawTopicXDR    []string
+	DecoderVersion int32
 
 	// RawValueXDR is the base64-encoded value XDR the RPC delivered.
 	// Same semantics as [DecodedEvent.RawTopicXDR].
@@ -175,6 +176,9 @@ type ReplayState struct {
 	// CompletedAt is non-nil when the run finished its whole range. Nil
 	// means the run is still in progress or was interrupted.
 	CompletedAt *time.Time
+
+	// DecoderVersion is the decoder version used for the replay run.
+	DecoderVersion int32
 }
 
 // ContractMeta holds cached token metadata fetched via RPC simulation.
@@ -287,6 +291,33 @@ type EventFilter struct {
 	// exactly one place (filterFromQuery), so no handler decides for
 	// itself whether a caller is entitled to a row.
 	Scope Scope
+}
+
+// IsAll reports whether the filter has no narrowing constraints set,
+// meaning it would match every event in the store.
+func (f EventFilter) IsAll() bool {
+	return f.ContractID == "" &&
+		len(f.ContractIDs) == 0 &&
+		f.ContractIDPrefix == "" &&
+		len(f.Types) == 0 &&
+		len(f.Topic) == 0 &&
+		f.TxHash == "" &&
+		f.InSuccessfulCall == nil &&
+		len(f.Topic0) == 0 &&
+		len(f.Topic1) == 0 &&
+		len(f.Topic2) == 0 &&
+		len(f.Topic3) == 0 &&
+		len(f.TopicContains) == 0 &&
+		f.HasValue == nil &&
+		f.TxIndex == nil &&
+		f.OpIndex == nil &&
+		f.FromLedger == 0 &&
+		f.ToLedger == 0 &&
+		f.FromTime.IsZero() &&
+		f.ToTime.IsZero() &&
+		f.Cursor == "" &&
+		f.Limit == 0 &&
+		f.Network == ""
 }
 
 // Sort columns accepted in EventFilter.OrderBy. The zero value means
@@ -647,11 +678,14 @@ func OwnedBy(tenantID int64) SubscriptionOwner {
 // once the key has been revoked — revoked keys fail validation
 // immediately.
 type APIKey struct {
-	ID        int64      `json:"id"`
-	Name      string     `json:"name"`
-	Prefix    string     `json:"prefix"`
-	CreatedAt time.Time  `json:"created_at"`
-	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	ID            int64      `json:"id"`
+	Name          string     `json:"name"`
+	Prefix        string     `json:"prefix"`
+	CreatedAt     time.Time  `json:"created_at"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
+	PredecessorID *int64     `json:"predecessor,omitempty"`
 
 	// KeyHash is the bcrypt hash of the secret part of the key. It is
 	// write-only: it is set on create and compared on validation, but
@@ -832,8 +866,9 @@ type AuditStats struct {
 
 // ReplayBatch is one transactional unit of replay work.
 type ReplayBatch struct {
-	Events []EventDecoding
-	State  ReplayState
+	Events         []EventDecoding
+	State          ReplayState
+	DecoderVersion int32
 }
 
 // EventDecoding is a freshly decoded events row, keyed by event ID. It

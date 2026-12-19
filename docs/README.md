@@ -19,12 +19,17 @@ full details.
 
 ## Reference
 
+- [configuration.md](configuration.md) — environment variable reference: RPC_URL,
+  DATABASE_URL, PORT, LOG_LEVEL, and all other supported configuration variables.
 - [api-keys.md](api-keys.md) — key generation, storage hashing, startup
   bootstrap behavior, CLI management, scope enforcement, rotation procedures,
   and the PostgreSQL requirement.
 - [clickhouse.md](clickhouse.md) — capability matrix for the optional
   analytical backend, distinguishing implemented methods from refusals and silent
   no-ops.
+- [deprecation.md](deprecation.md) — API deprecation and breaking-change policy,
+  `Deprecation` (RFC 9745) and `Sunset` (RFC 8594) HTTP headers, OpenAPI extensions,
+  generated Go/Python client behavior, and GraphQL `@deprecated` conventions.
 - [errors.md](errors.md) — error code reference and handling guide.
 - [graphql.md](graphql.md) — read-only GraphQL endpoint (`/graphql`) and GraphiQL
   playground, top-level query fields, Relay cursor pagination, depth/complexity limits,
@@ -32,9 +37,14 @@ full details.
 - [indexes.md](indexes.md) — explanations of composite indexes and query plans.
 - [logging.md](logging.md) — structured logging conventions and tracing configuration.
 - [metrics.md](metrics.md) — exported Prometheus metrics and alerting rules.
+- [rate-limits.md](rate-limits.md) — token bucket, fixed hourly/daily quotas,
+  per-tenant overrides, response headers, and multi-replica caveats.
 - [spec-overrides.md](spec-overrides.md) — uploading, inspecting, and deleting
   user-supplied contract event specs, JSON schema validation, precedence over
   on-chain Wasm specs, and cache invalidation behavior.
+- [spec_decoding.md](spec_decoding.md) — relationship between structural event
+  decoding and spec-aware decoding, the SpecResolver history cache, and how
+  specs are applied during event processing.
 - [subscriptions.md](subscriptions.md) — real-time event streaming over WebSocket,
   pub-sub broker architecture, at-most-once delivery semantics, backpressure handling,
   and the cursor catch-up pattern.

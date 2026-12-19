@@ -10,11 +10,14 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -60,9 +63,11 @@ type Chunk struct {
 // Manifest is the JSON structure written alongside each archive file
 // so consumers can validate integrity without parsing the NDJSON.
 type Manifest struct {
-	SchemaVersion int       `json:"schema_version"`
-	Chunk         ChunkInfo `json:"chunk"`
-	Producer      string    `json:"producer"`
+	SchemaVersion int             `json:"schema_version"`
+	Chunk         ChunkInfo       `json:"chunk"`
+	Producer      string          `json:"producer"`
+	Chunks        []ManifestChunk `json:"chunks,omitempty"`
+	UpdatedAt     time.Time       `json:"updated_at,omitempty"`
 }
 
 // ChunkInfo holds the metadata for a single archived chunk.
@@ -72,20 +77,56 @@ type ChunkInfo struct {
 	RowCount    int64 `json:"row_count"`
 }
 
+// ManifestChunk describes one compacted chunk within a multi-chunk manifest.
+type ManifestChunk struct {
+	LedgerStart int64  `json:"ledger_start"`
+	LedgerEnd   int64  `json:"ledger_end"`
+	ObjectKey   string `json:"object_key"`
+	SizeBytes   int64  `json:"size_bytes"`
+	EventCount  int64  `json:"event_count"`
+	Checksum    string `json:"checksum"`
+}
+
+// ErrDeferredToLag is returned by ArchiveRange when the configured
+// LagYieldController signals that archival should yield to a lagging ingester.
+// Callers such as the pruner treat this as a clean deferral rather than an
+// operational failure.
+var ErrDeferredToLag = errors.New("archive deferred due to ingestion lag")
+
+// LagYieldController reports whether the archiver should defer work while
+// ingestion is lagging behind the chain head.
+type LagYieldController interface {
+	ShouldYield(job string) (yield bool, reason string)
+}
+
+// Metrics is a snapshot of the archiver's backpressure counters.
+type Metrics struct {
+	LagYields            uint64 `json:"lag_yields,omitempty"`
+	MaxDeferralOverrides uint64 `json:"max_deferral_overrides,omitempty"`
+}
+
 // Archiver handles exporting events to S3-compatible storage as
 // compressed NDJSON. It is safe for concurrent use by a single
 // goroutine (the pruner).
 type Archiver struct {
-	client     objectClient
-	bucket     string
-	prefix     string
-	store      store.Store
-	log        *slog.Logger
-	maxRetries int
+	client        objectClient
+	bucket        string
+	prefix        string
+	store         store.Store
+	log           *slog.Logger
+	maxRetries    int
+	lagController LagYieldController
+
+	lagYields            atomic.Uint64
+	maxDeferralOverrides atomic.Uint64
 }
 
 type objectClient interface {
+	// StatObject returns metadata about the object at key in bucket without
+	// fetching its content.
 	StatObject(context.Context, string, string, minio.StatObjectOptions) (minio.ObjectInfo, error)
+	// GetObject returns a reader for the specified object in the bucket.
+	// The caller must close the returned ReadCloser.
 	GetObject(context.Context, string, string, minio.GetObjectOptions) (io.ReadCloser, error)
 	PutObject(context.Context, string, string, io.Reader, int64, minio.PutObjectOptions) (minio.UploadInfo, error)
 }
@@ -98,6 +139,7 @@ func (c minioObjectClient) StatObject(ctx context.Context, bucket, key string, o
 	return c.client.StatObject(ctx, bucket, key, opts)
 }
 
+// GetObject fetches the object from the MinIO/S3 bucket.
 func (c minioObjectClient) GetObject(ctx context.Context, bucket, key string, opts minio.GetObjectOptions) (io.ReadCloser, error) {
 	return c.client.GetObject(ctx, bucket, key, opts)
 }
@@ -125,10 +167,18 @@ type Options struct {
 	SecretAccessKey string
 	// UseSSL controls whether the S3 endpoint uses TLS.
 	UseSSL bool
+	// TLSConfig configures outbound TLS/mTLS (client certificate + custom CA
+	// bundle) for the S3-compatible archive endpoint. When non-nil, TLS is
+	// enabled automatically.
+	TLSConfig *tls.Config
 	// MaxRetries is the per-chunk retry budget. Default 3.
 	MaxRetries int
 	// Logger is the structured logger. When nil a discard logger is used.
 	Logger *slog.Logger
+	// LagController is an optional lag backpressure coordinator. When set,
+	// ArchiveRange yields while ingestion is lagging (up to the
+	// coordinator's maximum deferral window).
+	LagController LagYieldController
 }
 
 // Enabled reports whether the archiver should be active (i.e. a bucket
@@ -164,7 +214,12 @@ func New(st store.Store, opts Options) (*Archiver, error) {
 	}
 
 	minioOpts := &minio.Options{
-		Secure: opts.UseSSL,
+		Secure: opts.UseSSL || opts.TLSConfig != nil,
+	}
+	if opts.TLSConfig != nil {
+		minioOpts.Transport = &http.Transport{
+			TLSClientConfig: opts.TLSConfig.Clone(),
+		}
 	}
 	if opts.Region != "" {
 		minioOpts.Region = opts.Region
@@ -193,13 +248,33 @@ func New(st store.Store, opts Options) (*Archiver, error) {
 	}
 
 	return &Archiver{
-		client:     minioObjectClient{client: client},
-		bucket:     opts.Bucket,
-		prefix:     opts.Prefix,
-		store:      st,
-		log:        log.With("component", "archiver"),
-		maxRetries: maxRetries,
+		client:        minioObjectClient{client: client},
+		bucket:        opts.Bucket,
+		prefix:        opts.Prefix,
+		store:         st,
+		log:           log.With("component", "archiver"),
+		maxRetries:    maxRetries,
+		lagController: opts.LagController,
 	}, nil
+}
+
+// WithLagController attaches a LagYieldController to the Archiver.
+func (a *Archiver) WithLagController(c LagYieldController) *Archiver {
+	if a != nil {
+		a.lagController = c
+	}
+	return a
+}
+
+// Metrics returns a value-copy snapshot of the archiver's backpressure counters.
+func (a *Archiver) Metrics() Metrics {
+	if a == nil {
+		return Metrics{}
+	}
+	return Metrics{
+		LagYields:            a.lagYields.Load(),
+		MaxDeferralOverrides: a.maxDeferralOverrides.Load(),
+	}
 }
 
 // IsArchived reports whether a compatible manifest declares coverage for the
@@ -255,6 +330,19 @@ func (a *Archiver) IsArchived(ctx context.Context, ledgerStart, ledgerEnd int64)
 func (a *Archiver) ArchiveRange(ctx context.Context, fromLedger, toLedger int64) (string, string, error) {
 	if a == nil {
 		return "", "", nil
+	}
+	if a.lagController != nil {
+		if yield, reason := a.lagController.ShouldYield("archiver"); yield {
+			a.lagYields.Add(1)
+			a.log.Info("archive range deferred due to ingestion lag",
+				"from_ledger", fromLedger,
+				"to_ledger", toLedger,
+				"reason", reason,
+			)
+			return "", "", ErrDeferredToLag
+		} else if reason == "max_deferral_reached" {
+			a.maxDeferralOverrides.Add(1)
+		}
 	}
 
 	// Idempotency check: already archived?

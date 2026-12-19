@@ -146,6 +146,43 @@ jobs:
       - name: Verify Benchmarks (compilation and short run)
         run: make bench-ci
 
+  # A few seconds per fuzz target is enough to keep the targets compiling and to
+  # replay their checked-in corpora; `make fuzz FUZZTIME=2m` hunts for new
+  # crashers locally. It is a job of its own, not a step of test-matrix, because
+  # `go test -fuzz` rebuilds each package with coverage instrumentation and the
+  # matrix legs already use most of their ten minutes: adding the step there
+  # made both legs time out.
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        id: go
+        with:
+          go-version-file: go.mod
+          # See `test-matrix` for why setup-go's own caching is off.
+          cache: false
+      - name: Restore Go module and build caches
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-plain-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-plain-
+      - name: Fuzz the input parsers (short)
+        # The fuzz corpus lives in GOCACHE, which the cache step above restores
+        # (and carries forward via restore-keys even when go.sum changes). Over
+        # many runs it grows until gathering baseline coverage no longer fits in
+        # the short FUZZTIME budget, which the engine reports as a hard
+        # "context deadline exceeded" failure. Reset the corpus to the committed
+        # seeds so every run starts from the same small, bounded size.
+        run: |
+          go clean -fuzzcache
+          make fuzz FUZZTIME=3s
+
   # Branch protection on main requires a status check named `test`. A matrix
   # job never reports that name — it reports `test (15)` and `test (16)` —
   # so the required context stayed permanently "Expected — Waiting for
@@ -554,7 +591,7 @@ jobs:
   monitoring:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # promtool ships with Prometheus; pin a release here the same way
       # the lint job pins golangci-lint rather than tracking latest.
       - name: Install promtool
@@ -600,3 +637,106 @@ jobs:
             --set image.tag=v1.2.3 \
             --set config.watchedContracts=CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
             > /dev/null
+
+  # Issue #1082: validate the release build on every pull request. The
+  # configuration was previously only ever exercised by a tag push — the one
+  # operation that cannot be taken back. This job runs `goreleaser check` plus a
+  # snapshot release on pull requests, publishing nothing and needing no secrets,
+  # so it is safe on fork PRs. The job is scoped by path: it runs unconditionally
+  # on pushes to main, and is kept off pull requests whose diffs cannot change
+  # the release pipeline (goreleaser config, go.mod/go.sum, Dockerfiles,
+  # Makefile, internal/buildinfo, the workflows and scripts/). Pushes to main
+  # always validate; the gate deliberately leaves darwin-/windows-only code as a
+  # compromise in exchange for not running a six-target build on every PR.
+  goreleaser:
+    name: goreleaser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # goreleaser needs the full history for changelog
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Restore Go module and build caches
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-plain-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-plain-
+
+      - name: Determine release scope
+        id: scope
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "[RUN] push to main always validates"
+          else
+            git diff --name-only ${{ github.event.pull_request.base.sha }}...HEAD | ./scripts/check_release_scope.sh
+          fi
+
+      - name: Install goreleaser
+        if: steps.scope.outputs.run == 'true'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: v2.18.3
+          install-only: true
+
+      - name: Validate goreleaser config
+        if: steps.scope.outputs.run == 'true'
+        run: goreleaser check
+
+      - name: Build snapshot release
+        if: steps.scope.outputs.run == 'true'
+        run: goreleaser release --snapshot --clean
+
+      - name: Verify build info stamps
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          # goreleaser puts the archives at dist/*.tar.gz and the executables in
+          # per-target directories as dist/<id>_<goos>_<goarch>*/sorotrail. Match
+          # the binary by its exact name: a glob like 'sorotrail*' also matches
+          # the tarball, and executing that fails with "Exec format error".
+          binary=$(find dist -type f -name sorotrail -path '*linux_amd64*' | head -1)
+          if [ -z "$binary" ]; then
+            echo "::error::no linux_amd64 sorotrail binary found under dist/"
+            find dist -maxdepth 2 -type f | sed 's/^/  /'
+            exit 1
+          fi
+          echo "Verifying $binary"
+          chmod +x "$binary"
+          output=$("$binary" version)
+          printf 'version output:\n%s\n' "$output"
+          # buildinfo defaults every field to "unknown". A snapshot build stamps
+          # real values through ldflags, so "unknown" here means the ldflags
+          # never reached the artefact — which is exactly what this guards.
+          status=0
+          for field in version commit build-date; do
+            value=$(printf '%s\n' "$output" | awk -F'\t' -v f="$field" '$1==f {print $2; found=1} END {exit !found}') || {
+              echo "::error::build info field '$field' missing from version output"
+              status=1
+              continue
+            }
+            if [ -z "$value" ] || [ "$value" = unknown ]; then
+              echo "::error::build info field '$field' not stamped (got '${value:-<empty>}')"
+              status=1
+            fi
+          done
+          exit "$status"
+
+      - name: Verify reproducible binary build
+        if: steps.scope.outputs.run == 'true'
+        run: ./scripts/verify_reproducible_build.sh

@@ -66,10 +66,13 @@ func (s *Server) handlePutContractSpecOverride(w http.ResponseWriter, r *http.Re
 	// shape are decoded from the same bytes: r.Body is a stream, so a
 	// second read would see an empty request. The oversized-body case is
 	// reported as 413; everything else that cannot be decoded is 400.
-	raw, err := readJSONBody(r, s.httpRequestBodyLimit)
+	raw, err := readJSONBody(r, s.EffectiveRequestBodyLimit(r))
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, errBodyTooLarge) {
+			if !isDecompressedLimitError(err) {
+				s.recordPayloadRejection(r, "request_body")
+			}
 			status = http.StatusRequestEntityTooLarge
 		}
 		writeError(w, status, err)
@@ -326,16 +329,27 @@ func (s *Server) specOverrideKeyPrefix() string {
 
 // invalidateSpecContract evicts the contract's cached spec and override after
 // a write. The enricher is optional — a server without one has no cache to
-// invalidate — so the invalidation is a no-op in that case.
+// invalidate — so that path is skipped in that case. The cache wired through
+// SetSpecCache is invalidated the same way, so a deployment that supplies the
+// cache without an enricher still drops the stale entry.
 func (s *Server) invalidateSpecContract(contractID string) {
-	if s.enricher == nil {
-		return
+	if s.enricher != nil {
+		if inv, ok := s.enricher.(SpecOverrideInvalidator); ok {
+			inv.InvalidateContract(contractID)
+		}
 	}
-	inv, ok := s.enricher.(SpecOverrideInvalidator)
-	if !ok {
-		return
+	// SetSpecCache wires the cache as a SpecCacheStatsSource; invalidate
+	// through it when it also implements the cache's invalidation methods.
+	if sc := getSpecCache(); sc != nil {
+		type cacheInvalidator interface {
+			InvalidateContract(string)
+			InvalidateOverride(string)
+		}
+		if inv, ok := sc.(cacheInvalidator); ok {
+			inv.InvalidateContract(contractID)
+			inv.InvalidateOverride(contractID)
+		}
 	}
-	inv.InvalidateContract(contractID)
 }
 
 // SpecOverrideInvalidator evicts a contract's cached spec and override.
