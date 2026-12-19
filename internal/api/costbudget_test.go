@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -144,4 +145,27 @@ func TestCostBudgetGraphQLEstimateAndBodyRestored(t *testing.T) {
 	b.mu.Lock()
 	assert.InDelta(t, 600, b.buckets["tenant:3"].tokens, 0.001)
 	b.mu.Unlock()
+}
+
+func ExampleNewCostBudget() {
+	b := NewCostBudget(100, 10)
+	fmt.Println(b.Enabled())
+	// Output:
+	// true
+}
+
+func ExampleWithCostClock() {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	b := NewCostBudget(100, 10, WithCostClock(func() time.Time { return now }))
+	fmt.Println(b.Enabled())
+	// Output:
+	// true
+}
+
+func ExampleWithGraphQLEstimator() {
+	est := func(query string, vars map[string]any) int { return 5 }
+	b := NewCostBudget(100, 10, WithGraphQLEstimator(est))
+	fmt.Println(b.Enabled())
+	// Output:
+	// true
 }

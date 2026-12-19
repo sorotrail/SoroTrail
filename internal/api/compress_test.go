@@ -1469,3 +1469,20 @@ func TestUncompressedRoutesStayIdentity(t *testing.T) {
 		})
 	}
 }
+
+func ExampleCompress() {
+	mw := Compress(10)
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, strings.Repeat(`{"ok":true}`, 5))
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	fmt.Println(rec.Code, rec.Header().Get("Content-Encoding"))
+	// Output:
+	// 200 gzip
+}
