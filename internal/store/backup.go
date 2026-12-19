@@ -297,6 +297,7 @@ type ContractSpecOverrideHistoryBackupRow struct {
 	CreatedAt    string  `json:"created_at"`
 }
 
+// EventBackupRow represents a serialized contract event record in a backup archive.
 type EventBackupRow struct {
 	Network          string  `json:"network"`
 	ID               string  `json:"id"`
