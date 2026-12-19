@@ -14,6 +14,7 @@ import (
 	"github.com/sorotrail/sorotrail/internal/store"
 )
 
+// RecordQueryDuration records the execution duration of a query.
 func RecordQueryDuration(ctx context.Context, dur int64) {
 	// No-op or record metric
 }
