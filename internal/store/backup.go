@@ -156,6 +156,8 @@ type ContractCursorBackupRow struct {
 	UpdatedAt          string `json:"updated_at"`
 }
 
+// IngestionStateBackupRow is the backup representation of an ingestion
+// state record: the resume position of the ingester for one network.
 type IngestionStateBackupRow struct {
 	Network            string  `json:"network"`
 	LastIngestedLedger int64   `json:"last_ingested_ledger"`
