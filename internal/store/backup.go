@@ -236,6 +236,7 @@ type APIKeyBackupRow struct {
 	RevokedAt *string `json:"revoked_at,omitempty"`
 }
 
+// TenantBackupRow represents a serialized tenant record in a store backup.
 type TenantBackupRow struct {
 	ID                  int64    `json:"id"`
 	Name                string   `json:"name"`
@@ -248,12 +249,14 @@ type TenantBackupRow struct {
 	CreatedAt           string   `json:"created_at"`
 }
 
+// TenantContractGrantBackupRow represents a serialized tenant contract grant in a store backup.
 type TenantContractGrantBackupRow struct {
 	TenantID   int64  `json:"tenant_id"`
 	ContractID string `json:"contract_id"`
 	GrantedAt  string `json:"granted_at"`
 }
 
+// TenantWatchedContractBackupRow represents a serialized tenant watched-contract entry in a store backup.
 type TenantWatchedContractBackupRow struct {
 	TenantID   int64  `json:"tenant_id"`
 	Network    string `json:"network"`
@@ -261,6 +264,7 @@ type TenantWatchedContractBackupRow struct {
 	AddedAt    string `json:"added_at"`
 }
 
+// TenantAPIKeyBackupRow represents a serialized tenant API key record in a store backup.
 type TenantAPIKeyBackupRow struct {
 	ID         int64   `json:"id"`
 	TenantID   int64   `json:"tenant_id"`
@@ -272,6 +276,7 @@ type TenantAPIKeyBackupRow struct {
 	RevokedAt  *string `json:"revoked_at,omitempty"`
 }
 
+// ContractSpecBackupRow represents a serialized contract spec record in a store backup.
 type ContractSpecBackupRow struct {
 	WasmHash   string `json:"wasm_hash"`
 	ContractID string `json:"contract_id"`
@@ -279,6 +284,7 @@ type ContractSpecBackupRow struct {
 	FetchedAt  string `json:"fetched_at"`
 }
 
+// ContractSpecOverrideBackupRow represents a serialized contract spec override record in a store backup.
 type ContractSpecOverrideBackupRow struct {
 	ContractID string `json:"contract_id"`
 	SpecJSON   string `json:"spec_json"`
@@ -286,6 +292,7 @@ type ContractSpecOverrideBackupRow struct {
 	UpdatedAt  string `json:"updated_at"`
 }
 
+// ContractSpecOverrideHistoryBackupRow represents a serialized contract spec override history entry in a store backup.
 type ContractSpecOverrideHistoryBackupRow struct {
 	ID           int64   `json:"id"`
 	ContractID   string  `json:"contract_id"`
@@ -294,6 +301,7 @@ type ContractSpecOverrideHistoryBackupRow struct {
 	CreatedAt    string  `json:"created_at"`
 }
 
+// EventBackupRow represents a serialized contract event record in a backup archive.
 type EventBackupRow struct {
 	Network          string  `json:"network"`
 	ID               string  `json:"id"`
