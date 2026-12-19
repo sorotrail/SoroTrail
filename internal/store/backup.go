@@ -184,6 +184,7 @@ type AuditFindingBackupRow struct {
 	CreatedAt       string  `json:"created_at"`
 }
 
+// ReplayStateBackupRow represents a serialized replay_state row in a database backup.
 type ReplayStateBackupRow struct {
 	ID          int64   `json:"id"`
 	FromLedger  int64   `json:"from_ledger"`
@@ -197,6 +198,7 @@ type ReplayStateBackupRow struct {
 	CompletedAt *string `json:"completed_at,omitempty"`
 }
 
+// BackfillStateBackupRow represents a serialized backfill_state row in a database backup.
 type BackfillStateBackupRow struct {
 	ID          int64   `json:"id"`
 	ContractID  string  `json:"contract_id"`
@@ -209,6 +211,7 @@ type BackfillStateBackupRow struct {
 	RangesJSON  string  `json:"ranges_json"`
 }
 
+// SubscriptionBackupRow represents a serialized webhook subscription row in a database backup.
 type SubscriptionBackupRow struct {
 	ID           int64  `json:"id"`
 	URL          string `json:"url"`
@@ -220,6 +223,7 @@ type SubscriptionBackupRow struct {
 	TenantID     *int64 `json:"tenant_id,omitempty"`
 }
 
+// APIKeyBackupRow represents a serialized API key row in a database backup.
 type APIKeyBackupRow struct {
 	ID        int64   `json:"id"`
 	Name      string  `json:"name"`
