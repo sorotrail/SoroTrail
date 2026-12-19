@@ -762,6 +762,7 @@ func (p *Postgres) CountContracts(ctx context.Context, f ContractsFilter) (int64
 	return total, nil
 }
 
+// ValidContractsSortKey reports whether s is a supported sort key for contract queries.
 func ValidContractsSortKey(s string) bool {
 	switch s {
 	case "", SortByContractID, SortByActivity, SortByFirstLedger, SortByLastLedger, SortByLastSeen:
