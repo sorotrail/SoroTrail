@@ -272,8 +272,8 @@ multi-variable edit is never half-applied in silence.
 ### Network and RPC
 
 | Variable | Type | Default | Description | Reload |
-| `NETWORK` | string | `testnet` | Stellar network to index. Must be one of `testnet`, `mainnet`, `futurenet`. Determines the default `RPC_URL` and passphrase when `RPC_URL` is unset. | restart |
 | --- | --- | --- | --- | --- |
+| `NETWORK` | string | `testnet` | Stellar network to index. Must be one of `testnet`, `mainnet`, `futurenet`. Determines the default `RPC_URL` and passphrase when `RPC_URL` is unset. Example: `NETWORK=mainnet`. | restart |
 | `RPC_URL` | URL | `https://soroban-testnet.stellar.org` | Stellar RPC endpoint (JSON-RPC 2.0). Ignored when `RPC_URLS` is set. Point at a provider URL for mainnet. | restart |
 | `RPC_URLS` | CSV | unset | Comma-separated, priority-ordered list of Stellar RPC endpoints. When set, enables the multi-provider failover client (see [Multi-provider failover](#multi-provider-failover)) and `RPC_URL` is ignored. Index 0 is tried first. | restart |
 | `RPC_RATE_LIMIT` | float | `10` | Single-provider request rate limit (`requests/second`). The default matches the public endpoint limit — raising it against the public RPC will get you throttled. On HTTP 429 the client honors `Retry-After` (delta-seconds or HTTP-date, capped at 60s) before exponential backoff. Ignored when `RPC_URLS` is set (use `RPC_RATE_LIMIT_RPS` instead). | restart |
@@ -307,7 +307,7 @@ once. A single process still ingests one network — the one named by
 
 | Variable | Type | Default | Description | Reload |
 | --- | --- | --- | --- | --- |
-| `DATABASE_URL` | string | — (required) | Postgres or SQLite connection string. Use `postgres://…` for production or `sqlite:./sorotrail.db` for a zero-dependency single-binary setup. A `clickhouse://…` URL selects the optional analytical backend; read [ClickHouse backend support](docs/clickhouse.md) first. | restart |
+| `DATABASE_URL` | string | — (required) | Postgres or SQLite connection string. Use `postgres://…` for production or `sqlite:./sorotrail.db` for a zero-dependency single-binary setup. A `clickhouse://…` URL selects the optional analytical backend; read [ClickHouse backend support](docs/clickhouse.md) first. Example: `DATABASE_URL=postgres://user:pass@localhost:5432/sorotrail?sslmode=disable`. | restart |
 | `DB_MAX_CONNS` | int | `0` | Max connections in the Postgres pool. `0` (default) uses pgx's default. | restart |
 | `DB_MIN_CONNS` | int | `0` | Min connections kept warm in the pool (`0` = pgx default). | restart |
 | `DB_MAX_CONN_LIFETIME` | duration | `0` | Max lifetime of a DB connection (`0` = no limit, e.g. `30m`). | restart |
