@@ -276,6 +276,7 @@ type TenantAPIKeyBackupRow struct {
 	RevokedAt  *string `json:"revoked_at,omitempty"`
 }
 
+// ContractSpecBackupRow represents a serialized contract spec record in a store backup.
 type ContractSpecBackupRow struct {
 	WasmHash   string `json:"wasm_hash"`
 	ContractID string `json:"contract_id"`
@@ -283,6 +284,7 @@ type ContractSpecBackupRow struct {
 	FetchedAt  string `json:"fetched_at"`
 }
 
+// ContractSpecOverrideBackupRow represents a serialized contract spec override record in a store backup.
 type ContractSpecOverrideBackupRow struct {
 	ContractID string `json:"contract_id"`
 	SpecJSON   string `json:"spec_json"`
@@ -290,6 +292,7 @@ type ContractSpecOverrideBackupRow struct {
 	UpdatedAt  string `json:"updated_at"`
 }
 
+// ContractSpecOverrideHistoryBackupRow represents a serialized contract spec override history entry in a store backup.
 type ContractSpecOverrideHistoryBackupRow struct {
 	ID           int64   `json:"id"`
 	ContractID   string  `json:"contract_id"`
