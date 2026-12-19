@@ -122,11 +122,12 @@ type DecodedEventResponse struct {
 // the decoded columns currently stored for it. It is used by the replay
 // engine (internal/replay) to re-derive Topics and Value from the raw XDR.
 type DecodedEvent struct {
-	ID          string
-	ContractID  string
-	Ledger      int64
-	Network     string
-	RawTopicXDR []string
+	ID             string
+	ContractID     string
+	Ledger         int64
+	Network        string
+	RawTopicXDR    []string
+	DecoderVersion int32
 
 	// RawValueXDR is the base64-encoded value XDR the RPC delivered.
 	// Same semantics as [DecodedEvent.RawTopicXDR].
@@ -175,6 +176,9 @@ type ReplayState struct {
 	// CompletedAt is non-nil when the run finished its whole range. Nil
 	// means the run is still in progress or was interrupted.
 	CompletedAt *time.Time
+
+	// DecoderVersion is the decoder version used for the replay run.
+	DecoderVersion int32
 }
 
 // ContractMeta holds cached token metadata fetched via RPC simulation.
@@ -289,6 +293,33 @@ type EventFilter struct {
 	Scope Scope
 }
 
+// IsAll reports whether the filter has no narrowing constraints set,
+// meaning it would match every event in the store.
+func (f EventFilter) IsAll() bool {
+	return f.ContractID == "" &&
+		len(f.ContractIDs) == 0 &&
+		f.ContractIDPrefix == "" &&
+		len(f.Types) == 0 &&
+		len(f.Topic) == 0 &&
+		f.TxHash == "" &&
+		f.InSuccessfulCall == nil &&
+		len(f.Topic0) == 0 &&
+		len(f.Topic1) == 0 &&
+		len(f.Topic2) == 0 &&
+		len(f.Topic3) == 0 &&
+		len(f.TopicContains) == 0 &&
+		f.HasValue == nil &&
+		f.TxIndex == nil &&
+		f.OpIndex == nil &&
+		f.FromLedger == 0 &&
+		f.ToLedger == 0 &&
+		f.FromTime.IsZero() &&
+		f.ToTime.IsZero() &&
+		f.Cursor == "" &&
+		f.Limit == 0 &&
+		f.Network == ""
+}
+
 // Sort columns accepted in EventFilter.OrderBy. The zero value means
 // OrderByID, which is the historical behavior.
 const (
@@ -345,6 +376,26 @@ type ContractCursor struct {
 
 	// UpdatedAt records when this state was last written.
 	UpdatedAt time.Time
+}
+
+// ContractSpecOverrideVersion is one entry in a contract's spec-override
+// history. It records what the override was, which key changed it, and when.
+//
+// A tombstone entry (Spec == nil) means the override was deleted rather than
+// replaced: the history keeps the fact that a delete happened, which is what
+// makes "the override disappeared" answerable.
+type ContractSpecOverrideVersion struct {
+	// ID is the monotonic version number. It is the pagination cursor.
+	ID int64 `json:"id"`
+	// ContractID is the contract whose override changed.
+	ContractID string `json:"contract_id"`
+	// Spec is the override document that was in force. Nil for a tombstone.
+	Spec json.RawMessage `json:"spec,omitempty"`
+	// APIKeyPrefix identifies the key that made the change. It is the
+	// public routing prefix of the key, never the secret.
+	APIKeyPrefix string `json:"api_key_prefix"`
+	// CreatedAt is when the change was recorded.
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // AuditState tracks how far the background auditor has verified stored
@@ -627,11 +678,14 @@ func OwnedBy(tenantID int64) SubscriptionOwner {
 // once the key has been revoked — revoked keys fail validation
 // immediately.
 type APIKey struct {
-	ID        int64      `json:"id"`
-	Name      string     `json:"name"`
-	Prefix    string     `json:"prefix"`
-	CreatedAt time.Time  `json:"created_at"`
-	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	ID            int64      `json:"id"`
+	Name          string     `json:"name"`
+	Prefix        string     `json:"prefix"`
+	CreatedAt     time.Time  `json:"created_at"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt    *time.Time `json:"last_used_at,omitempty"`
+	PredecessorID *int64     `json:"predecessor,omitempty"`
 
 	// KeyHash is the bcrypt hash of the secret part of the key. It is
 	// write-only: it is set on create and compared on validation, but
@@ -812,8 +866,9 @@ type AuditStats struct {
 
 // ReplayBatch is one transactional unit of replay work.
 type ReplayBatch struct {
-	Events []EventDecoding
-	State  ReplayState
+	Events         []EventDecoding
+	State          ReplayState
+	DecoderVersion int32
 }
 
 // EventDecoding is a freshly decoded events row, keyed by event ID. It
@@ -1052,6 +1107,22 @@ type Store interface {
 	SetContractSpecOverride(ctx context.Context, contractID string, specJSON []byte) error
 	// DeleteContractSpecOverride removes the override. Idempotent.
 	DeleteContractSpecOverride(ctx context.Context, contractID string) error
+
+	// Contract spec override history: an append-only log of every change to
+	// a contract's spec override, so "did someone change the override?" has
+	// an answer. The current-override read path never consults it.
+	//
+	// SetContractSpecOverrideWithHistory upserts the override and appends a
+	// history row in the same transaction, so the recorded history can never
+	// disagree with the stored override.
+	SetContractSpecOverrideWithHistory(ctx context.Context, contractID string, specJSON []byte, apiKeyPrefix string) error
+	// DeleteContractSpecOverrideWithHistory removes the override and appends
+	// a tombstone row (a history entry with no spec) in the same transaction.
+	DeleteContractSpecOverrideWithHistory(ctx context.Context, contractID string, apiKeyPrefix string) error
+	// ListContractSpecOverrideHistory returns a contract's override history
+	// newest first, with cursor pagination over the id column. The cursor is
+	// empty when the page is the last one.
+	ListContractSpecOverrideHistory(ctx context.Context, contractID string, limit int, cursor string) ([]ContractSpecOverrideVersion, string, error)
 
 	// DeleteEventsBeforeLedger deletes all events with a ledger strictly less than
 	// the given ledger number. It returns the number of rows deleted.

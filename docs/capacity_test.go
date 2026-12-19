@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -342,4 +343,22 @@ func TestSizingConsistency(t *testing.T) {
 		assert.Equal(t, expectedParts, parts,
 			"partition count should match wall-clock calculation")
 	})
+}
+
+func ExampleIngestBatchMemoryKB() {
+	fmt.Printf("%.1f KB\n", IngestBatchMemoryKB(1000))
+	// Output:
+	// 362.0 KB
+}
+
+func ExampleIngestBatchLatencyMS() {
+	fmt.Printf("%.1f ms\n", IngestBatchLatencyMS(1000))
+	// Output:
+	// 24.5 ms
+}
+
+func ExampleEventsForStorageGB() {
+	fmt.Println(EventsForStorageGB(1))
+	// Output:
+	// 2222222
 }

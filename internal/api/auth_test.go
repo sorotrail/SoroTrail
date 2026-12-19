@@ -32,6 +32,88 @@ import (
 // an absent key, an unknown key, a disabled tenant, and an unconfigured
 // API_KEY must all deny, and must deny without leaking why.
 
+func TestCredentialFromRequest(t *testing.T) {
+	cases := []struct {
+		name          string
+		authorization string
+		apiKey        string
+		want          string
+	}{
+		{name: "missing headers"},
+		{name: "Bearer token", authorization: "Bearer tenant-key", want: "tenant-key"},
+		{name: "Bearer credential whitespace", authorization: "Bearer \t tenant-key \t", want: "tenant-key"},
+		{name: "API key", apiKey: "header-key", want: "header-key"},
+		{name: "API key whitespace", apiKey: " \t header-key \t", want: "header-key"},
+		{name: "whitespace-only API key", apiKey: " \t "},
+		{name: "Bearer takes precedence", authorization: "Bearer tenant-key", apiKey: "header-key", want: "tenant-key"},
+		{name: "empty Bearer does not fall back", authorization: "Bearer ", apiKey: "header-key"},
+		{name: "whitespace-only Bearer does not fall back", authorization: "Bearer \t ", apiKey: "header-key"},
+		{name: "bare token is rejected", authorization: "tenant-key"},
+		{name: "bare token falls back", authorization: "tenant-key", apiKey: "header-key", want: "header-key"},
+		{name: "lowercase scheme is rejected", authorization: "bearer tenant-key"},
+		{name: "mixed-case scheme is rejected", authorization: "bEaReR tenant-key"},
+		{name: "lowercase scheme falls back", authorization: "bearer tenant-key", apiKey: "header-key", want: "header-key"},
+		{name: "other scheme is rejected", authorization: "Basic tenant-key"},
+		{name: "other scheme falls back", authorization: "Basic tenant-key", apiKey: "header-key", want: "header-key"},
+		{name: "missing separator", authorization: "Bearertenant-key"},
+		{name: "missing credential", authorization: "Bearer"},
+		{name: "tab separator is rejected", authorization: "Bearer\ttenant-key"},
+		{name: "leading scheme whitespace is rejected", authorization: " Bearer tenant-key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", tc.authorization)
+			req.Header.Set("X-API-Key", tc.apiKey)
+			assert.Equal(t, tc.want, credentialFromRequest(req))
+		})
+	}
+	t.Run("unintended credential sources are ignored", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/?api_key=query-key", nil)
+		req.Header.Set("Proxy-Authorization", "Bearer proxy-key")
+		req.Header.Set("X-Auth-Token", "header-key")
+		req.AddCookie(&http.Cookie{Name: "api_key", Value: "cookie-key"})
+		assert.Empty(t, credentialFromRequest(req))
+	})
+}
+
+func TestScopeFrom(t *testing.T) {
+	contractID := "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+	scope := store.NewScope([]string{contractID})
+
+	cases := []struct {
+		name        string
+		ctx         context.Context
+		want        store.Scope
+		wantDenyAll bool
+	}{
+		{
+			name: "context principal scope",
+			ctx:  WithPrincipal(context.Background(), Principal{Scope: scope}),
+			want: scope,
+		},
+		{
+			name:        "missing principal denies every contract",
+			ctx:         context.Background(),
+			want:        store.Scope{},
+			wantDenyAll: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := scopeFrom(tc.ctx)
+			assert.Equal(t, tc.want, got)
+
+			if tc.wantDenyAll {
+				assert.True(t, got.DeniesAll(), "the fallback scope must grant no contracts")
+				assert.False(t, got.IsWildcard(), "the fallback must never become a wildcard")
+				assert.False(t, got.Allows(contractID), "the fallback must not allow any contract")
+			}
+		})
+	}
+}
+
 // authRecorder is a terminal handler that records whether it ran and the
 // request it was handed, so a test can assert both "the gate allowed the
 // call through" and "the principal reached the handler".
@@ -541,17 +623,19 @@ func TestWriteUnauthorizedHelper(t *testing.T) {
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	assert.Contains(t, rec.Header().Get("Content-Type"), "application/json")
 
-	// Exactly one key, and it is the error. An extra field would be a
+	// Exactly two keys ("error" and "code"): an extra field would be a
 	// place for an internal reason to leak; a missing one would break
 	// clients that decode the shared envelope.
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-	require.Len(t, body, 1, "the envelope must carry only the error field")
+	require.Len(t, body, 2, "the envelope must carry only the error and code fields")
 	assert.Equal(t, "missing API key", body["error"])
+	assert.Equal(t, string(CodeUnauthorized), body["code"])
 
 	var env errorResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
 	assert.Equal(t, "missing API key", env.Error)
+	assert.Equal(t, CodeUnauthorized, env.Code)
 }
 
 // authStubStore wraps stubStore with in-memory API key persistence so
@@ -879,4 +963,73 @@ func TestAuth_IssueListRevokeLifecycle(t *testing.T) {
 	// Bad id shape 400s.
 	resp, _ = doReq(t, s, http.MethodDelete, "/apikeys/abc", "", auth)
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestGenerateAPIKey(t *testing.T) {
+	tests := []struct {
+		name     string
+		validate func(t *testing.T, plaintext, prefix string, digest []byte, err error)
+	}{
+		{
+			name: "happy path and format validation",
+			validate: func(t *testing.T, plaintext, prefix string, digest []byte, err error) {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if !strings.HasPrefix(plaintext, "st_") {
+					t.Errorf("expected plaintext to start with 'st_', got %q", plaintext)
+				}
+				if len(prefix) != keyPrefixLen {
+					t.Errorf("expected prefix length %d, got %d (%q)", keyPrefixLen, len(prefix), prefix)
+				}
+				if len(digest) != 32 {
+					t.Errorf("expected SHA-256 digest length 32, got %d", len(digest))
+				}
+				pfx, dig, ok := parseAPIKey(plaintext)
+				if !ok {
+					t.Errorf("failed to parse generated API key %q", plaintext)
+				}
+				if pfx != prefix {
+					t.Errorf("parsed prefix %q does not match generated prefix %q", pfx, prefix)
+				}
+				if len(dig) != len(digest) {
+					t.Errorf("parsed digest length mismatch")
+				}
+			},
+		},
+		{
+			name: "parseAPIKey invalid empty input",
+			validate: func(t *testing.T, _, _ string, _ []byte, _ error) {
+				_, _, ok := parseAPIKey("")
+				if ok {
+					t.Error("expected empty API key to fail parsing")
+				}
+			},
+		},
+		{
+			name: "parseAPIKey malformed inputs boundary checks",
+			validate: func(t *testing.T, _, _ string, _ []byte, _ error) {
+				malformed := []string{
+					"st_",
+					"st_short",
+					"wrongscheme_1234567890123456_secret",
+					"st__secret",
+					"st_1234567890123456_",
+					"st_toolongprefix12345_secret",
+				}
+				for _, m := range malformed {
+					if _, _, ok := parseAPIKey(m); ok {
+						t.Errorf("expected malformed API key %q to fail parsing", m)
+					}
+				}
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			plaintext, prefix, digest, err := GenerateAPIKey()
+			tt.validate(t, plaintext, prefix, digest, err)
+		})
+	}
 }

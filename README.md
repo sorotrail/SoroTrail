@@ -74,10 +74,15 @@ watch the logs to see events flow in.
 Compose services are isolated by environment profile. Choose one profile for
 each invocation:
 
-```sh
-# Development: Postgres, indexer, and Jaeger
-docker compose --profile dev up --build
+For example, start the development stack with:
 
+```sh
+docker compose --profile dev up --build
+```
+
+Other common profile workflows:
+
+```sh
 # Testing: Postgres only, for host-side integration tests
 docker compose --profile test up -d
 TEST_DATABASE_URL='postgres://sorotrail:sorotrail@localhost:5432/sorotrail?sslmode=disable' make test-integration
@@ -265,11 +270,33 @@ the Postgres-backed conformance tests and the `integration`-tagged job for
 migrations, reorgs and the API filter tests — so a planner or index behaviour
 difference between the two majors fails a leg rather than reaching a deployment.
 
+Example running against a supported PostgreSQL 16 instance with Docker:
+
+```sh
+# Start a supported PostgreSQL 16 instance
+docker run -d --name sorotrail-postgres -p 5432:5432 \
+  -e POSTGRES_USER=sorotrail \
+  -e POSTGRES_PASSWORD=sorotrail \
+  -e POSTGRES_DB=sorotrail \
+  postgres:16-alpine
+
+# Connect SoroTrail to PostgreSQL
+DATABASE_URL='postgres://sorotrail:sorotrail@localhost:5432/sorotrail?sslmode=disable' ./sorotrail
+```
+
 ## Configuration
 
 All configuration comes from environment variables (see `.env.example`).
 Every variable the code reads is listed here — the table is generated from
 the struct tags in `internal/config/config.go` to prevent drift.
+
+```sh
+# Minimal local run: SQLite storage, testnet RPC, API on :8080
+NETWORK=testnet \
+DATABASE_URL='sqlite:./sorotrail.db' \
+HTTP_ADDR=:8080 \
+./sorotrail
+```
 
 The Reload column states when a change takes effect. `SIGHUP` marks the
 two values the running indexer re-reads and applies live; `restart` marks
@@ -284,8 +311,8 @@ multi-variable edit is never half-applied in silence.
 ### Network and RPC
 
 | Variable | Type | Default | Description | Reload |
-| `NETWORK` | string | `testnet` | Stellar network to index. Must be one of `testnet`, `mainnet`, `futurenet`. Determines the default `RPC_URL` and passphrase when `RPC_URL` is unset. | restart |
 | --- | --- | --- | --- | --- |
+| `NETWORK` | string | `testnet` | Stellar network to index. Must be one of `testnet`, `mainnet`, `futurenet`. Determines the default `RPC_URL` and passphrase when `RPC_URL` is unset. Example: `NETWORK=mainnet`. | restart |
 | `RPC_URL` | URL | `https://soroban-testnet.stellar.org` | Stellar RPC endpoint (JSON-RPC 2.0). Ignored when `RPC_URLS` is set. Point at a provider URL for mainnet. | restart |
 | `RPC_URLS` | CSV | unset | Comma-separated, priority-ordered list of Stellar RPC endpoints. When set, enables the multi-provider failover client (see [Multi-provider failover](#multi-provider-failover)) and `RPC_URL` is ignored. Index 0 is tried first. | restart |
 | `RPC_RATE_LIMIT` | float | `10` | Single-provider request rate limit (`requests/second`). The default matches the public endpoint limit — raising it against the public RPC will get you throttled. On HTTP 429 the client honors `Retry-After` (delta-seconds or HTTP-date, capped at 60s) before exponential backoff. Ignored when `RPC_URLS` is set (use `RPC_RATE_LIMIT_RPS` instead). | restart |
@@ -319,18 +346,23 @@ once. A single process still ingests one network — the one named by
 
 | Variable | Type | Default | Description | Reload |
 | --- | --- | --- | --- | --- |
-| `DATABASE_URL` | string | — (required) | Postgres or SQLite connection string. Use `postgres://…` for production or `sqlite:./sorotrail.db` for a zero-dependency single-binary setup. A `clickhouse://…` URL selects the optional analytical backend; read [ClickHouse backend support](docs/clickhouse.md) first. | restart |
+| `DATABASE_URL` | string | — (required) | Postgres or SQLite connection string. Use `postgres://…` for production or `sqlite:./sorotrail.db` for a zero-dependency single-binary setup. A `clickhouse://…` URL selects the optional analytical backend; read [ClickHouse backend support](docs/clickhouse.md) first. Example: `DATABASE_URL=postgres://user:pass@localhost:5432/sorotrail?sslmode=disable`. | restart |
 | `DB_MAX_CONNS` | int | `0` | Max connections in the Postgres pool. `0` (default) uses pgx's default. | restart |
 | `DB_MIN_CONNS` | int | `0` | Min connections kept warm in the pool (`0` = pgx default). | restart |
 | `DB_MAX_CONN_LIFETIME` | duration | `0` | Max lifetime of a DB connection (`0` = no limit, e.g. `30m`). | restart |
 | `DB_MAX_CONN_IDLE_TIME` | duration | `0` | Max idle time of a DB connection (`0` = no limit, e.g. `5m`). | restart |
+
+```sh
+# Connect to PostgreSQL
+DATABASE_URL='postgres://sorotrail:sorotrail@localhost:5432/sorotrail?sslmode=disable' ./sorotrail
+```
 
 ### Ingestion
 
 | Variable | Type | Default | Description | Reload |
 | --- | --- | --- | --- | --- |
 | `POLL_INTERVAL` | duration | `5s` | Sleep between polls once caught up with the chain head. | SIGHUP |
-| `POLL_INTERVAL_MIN` | duration | unset | Lower bound for the adaptive poll interval. Once caught up, the effective interval shrinks toward this when a cycle just observed backlog. Both `POLL_INTERVAL_MIN` and `POLL_INTERVAL_MAX` unset (the default) disables adaptation — the ingester always polls at exactly `POLL_INTERVAL`. See [Ingestion behavior additions](#ingestion-behavior-additions). | restart |
+| `POLL_INTERVAL_MIN` | duration | unset | Lower bound for the adaptive poll interval. Once caught up, the effective interval shrinks toward this when a cycle just observed backlog. Both `POLL_INTERVAL_MIN` and `POLL_INTERVAL_MAX` unset (the default) disables adaptation — the ingester always polls at exactly `POLL_INTERVAL`. For example, set `POLL_INTERVAL_MIN=1s` (with `POLL_INTERVAL_MAX` also set) to use a one-second minimum. See [Ingestion behavior additions](#ingestion-behavior-additions). | restart |
 | `POLL_INTERVAL_MAX` | duration | unset | Upper bound for the adaptive poll interval. The effective interval grows toward this on an idle cycle. See `POLL_INTERVAL_MIN`. | restart |
 | `WATCHED_CONTRACTS` | CSV | empty | Comma-separated contract IDs (`C...`). Empty = ingest **all** contract events. Each watched contract tracks its own resume cursor; adding a contract triggers a backfill from `latest − RETENTION_LEDGERS`. | restart |
 | `SKIP_CONTRACTS` | CSV | empty | Comma-separated contract IDs (`C...`) to never index events from. | restart |
@@ -351,6 +383,9 @@ once. A single process still ingests one network — the one named by
 | `BATCH_MAX_BACKOFF` | duration | `1s` | Maximum backpressure sleep between batch writes. Only effective when both `BATCH_SIZE` and `BATCH_TARGET_LATENCY` are set. | restart |
 | `INGESTION_LOCK_ENABLED` | bool | `false` | Acquire a Postgres advisory lock keyed by the RPC URL before starting ingestion. A second instance skips ingestion (but keeps serving the API), preventing double-processing. | restart |
 
+- **`RETENTION_LEDGERS`** — Cold-start reach-back in ledgers: when the database is empty, ingestion begins at `latest ledger − RETENTION_LEDGERS` (clamped to the RPC's oldest retained ledger). Also bounds the backfill triggered when a contract is added to the watch list. Default: `17280` (~24h at 5s/ledger). Example: `RETENTION_LEDGERS=34560` (~48h).
+- **`PARTITION_LEDGER_SPAN`** — Ledger range per events-table partition (~7 days at 5s/ledger). Partitions are created automatically on migration and at ingest time. Default: `120960`. Example: `PARTITION_LEDGER_SPAN=120960`.
+
 ### Reorg detection
 
 | Variable | Type | Default | Description | Reload |
@@ -365,6 +400,15 @@ once. A single process still ingests one network — the one named by
 | `LOG_LEVEL` | string | `info` | `debug` \| `info` \| `warn` \| `error`. | SIGHUP |
 | `LOG_FORMAT` | string | `text` | `text` \| `json`. JSON emits one JSON object per line, compatible with Loki, CloudWatch, and ELK. | restart |
 | `LAG_WARN_LEDGERS` | uint32 | `100` | Ingest-lag alarm threshold in ledgers. When the gap between chain head and last ingested ledger exceeds this, a WARN is logged; an INFO fires once the gap closes. `0` disables the alarm. | restart |
+
+```sh
+# Run with JSON-formatted logs at debug level
+LOG_LEVEL=debug LOG_FORMAT=json ./sorotrail
+```
+
+- **`LOG_LEVEL`** — Sets the logging verbosity level (`debug`, `info`, `warn`, `error`). Hot-reloadable at runtime via SIGHUP. Default: `info`. Example: `LOG_LEVEL=debug`.
+- **`LOG_FORMAT`** — Sets the structured log output format (`text` or `json`). JSON emits one JSON object per line. Default: `text`. Example: `LOG_FORMAT=json`.
+- **`LAG_WARN_LEDGERS`** — Ingest-lag alarm threshold in ledgers. When the gap between the chain head and the last ingested ledger exceeds this value, one WARN log is emitted; one INFO log fires when the gap closes. `0` disables the alarm. Default: `100`. Example: `LAG_WARN_LEDGERS=250`.
 
 ### API server
 
@@ -387,6 +431,13 @@ once. A single process still ingests one network — the one named by
 | `ENABLE_METRICS` | bool | `false` | Expose the Prometheus `/metrics` endpoint. | restart |
 | `SHUTDOWN_TIMEOUT` | duration | `15s` | Maximum time for graceful HTTP server drain and component shutdown before the process is killed. `0` waits indefinitely. | restart |
 
+- **`HTTP_ADDR`** — Host and port the API server binds to, in `host:port` form (`:8080` listens on all interfaces). Default: `:8080`. Example: `HTTP_ADDR=127.0.0.1:9090`.
+
+```sh
+# Query the API server health check
+curl -s http://localhost:8080/health
+```
+
 ### CORS
 
 | Variable | Type | Default | Description | Reload |
@@ -403,8 +454,19 @@ once. A single process still ingests one network — the one named by
 | `RATE_LIMIT_RPS` | float | `0` (disabled) | Per-client HTTP request rate limit (`requests/second`). Must be set together with `RATE_LIMIT_BURST`; setting only one fails startup. | restart |
 | `RATE_LIMIT_BURST` | int | `0` (disabled) | Maximum instantaneous burst size for the rate limiter. Pairs with `RATE_LIMIT_RPS`. | restart |
 | `RATE_LIMIT_TRUSTED_PROXY` | bool | `false` | Honor `X-Forwarded-For` for client IP detection. Only enable behind a trusted proxy that strips/rewrites the header. | restart |
-| `HOURLY_QUOTA` | int64 | `0` (disabled) | Maximum requests a single client may issue in a rolling 1-hour window. `0` disables the quota. | restart |
-| `DAILY_QUOTA` | int64 | `0` (disabled) | Maximum requests a single client may issue in a rolling 24-hour window. `0` disables the quota. | restart |
+| `HOURLY_QUOTA` | int64 | `0` (disabled) | Maximum requests a single client may issue in a fixed 1-hour window that starts at the client's first request. `0` disables the quota. See [Rate limits and quotas](docs/rate-limits.md). | restart |
+| `DAILY_QUOTA` | int64 | `0` (disabled) | Maximum requests a single client may issue in a fixed 24-hour window that starts at the client's first request. `0` disables the quota. See [Rate limits and quotas](docs/rate-limits.md). | restart |
+| `COST_BUDGET_CAPACITY` | float64 | `0` (disabled) | Per-tenant query cost budget: the number of cost units a tenant's bucket holds. Requests are charged by estimated cost (page size, ledger range, index use, aggregate breadth, GraphQL depth) and rejected with `429` + `Retry-After` when the bucket is empty. Per instance only. See [Performance](docs/performance.md). | restart |
+| `COST_BUDGET_REFILL_PER_SEC` | float64 | `0` | Cost units added back to each tenant's bucket per second. Required (positive) when `COST_BUDGET_CAPACITY` is set. | restart |
+
+See [Rate limits and quotas](docs/rate-limits.md) for the evaluation order,
+client-key derivation, response headers, per-tenant overrides, and the
+multi-replica caveat.
+
+```sh
+# Run with per-client rate limiting enabled (10 req/s with burst of 20)
+RATE_LIMIT_RPS=10 RATE_LIMIT_BURST=20 ./sorotrail
+```
 
 ### Audit
 
@@ -432,6 +494,20 @@ once. A single process still ingests one network — the one named by
 | `RETENTION_INTERVAL` | duration | `1h` | How often the pruner runs. | restart |
 | `RETENTION_DRY_RUN` | bool | `false` | Report what the pruner would delete without removing any rows. | restart |
 
+For example, to keep roughly the last 7 days of events and prune anything
+older, dry-run first to see what would be deleted:
+
+```sh
+RETENTION_MAX_AGE=168h RETENTION_DRY_RUN=true ./sorotrail
+```
+
+Then drop `RETENTION_DRY_RUN` to delete for real (the pruner runs hourly by
+default):
+
+```sh
+RETENTION_MAX_AGE=168h ./sorotrail
+```
+
 ### Archive
 
 | Variable | Type | Default | Description | Reload |
@@ -446,13 +522,68 @@ once. A single process still ingests one network — the one named by
 | `ARCHIVE_BEFORE_PRUNE` | bool | `false` | Export events to the archive before the pruner deletes them. | restart |
 | `ARCHIVE_MAX_RETRIES` | int | `3` | Maximum upload retry attempts per event batch. | restart |
 
+If you have configured `RETENTION_MAX_AGE` or `RETENTION_MIN_LEDGER`, add
+these settings to `.env` to archive events before pruning. This example uses
+an existing `sorotrail-archive` bucket on local MinIO. Replace the sample
+credentials with your MinIO credentials.
+
+```dotenv
+ARCHIVE_BUCKET=sorotrail-archive
+ARCHIVE_ENDPOINT=localhost:9000
+ARCHIVE_ACCESS_KEY_ID=your-minio-access-key
+ARCHIVE_SECRET_ACCESS_KEY=your-minio-secret-key
+ARCHIVE_USE_SSL=false
+ARCHIVE_BEFORE_PRUNE=true
+```
+
 ### Export
+
+Export streams a contract's stored events for a closed ledger range as an
+attachment download. Supports CSV (default) or NDJSON format.
+
+```sh
+# CSV — id, ledger, type, tx_hash, topics (JSON string), value (JSON string)
+sorotrail contracts export \
+  --contract CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
+  --from-ledger 250000 --to-ledger 260000 \
+  --output contract_events.csv
+
+# NDJSON — one event object per line, same shape as /events
+sorotrail contracts export \
+  --contract CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
+  --from-ledger 250000 --to-ledger 260000 \
+  --format ndjson \
+  --output contract_events.ndjson
+```
 
 | Variable | Type | Default | Description | Reload |
 | --- | --- | --- | --- | --- |
 | `EXPORT_MAX_RANGE` | int64 | `17280` | Maximum ledger span a single `/contracts/{id}/export` call may request (~24h at 5s/ledger). Returns 400 if exceeded. | restart |
 
 ### Multi-tenancy
+
+Set `MULTI_TENANT=true` and provide a `MULTI_TENANT_BOOTSTRAP_KEY` to serve several consumers from one deployment, each scoped to its own contracts. Off = no authentication, no tenant boundary. See [Multi-tenancy](docs/multi-tenancy.md).
+
+**Example: start a multi-tenant deployment**
+
+```sh
+# 1. Bring up Postgres and the indexer
+docker compose --profile prod up -d --build
+
+# 2. Create an API key for the first tenant (admin access required)
+sorotrail apikey create --name "tenant-a"
+
+# 3. Add the first watched contract for tenant A
+sorotrail contracts add --url http://localhost:8080 --confirm \
+  -k "$(sorotrail apikey list --format '{{.Key}}' | head -1)" \
+  CDBLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+
+# 4. Add a second watched contract for tenant B (using a different key)
+sorotrail apikey create --name "tenant-b"
+sorotrail contracts add --url http://localhost:8080 --confirm \
+  -k "$(sorotrail apikey list --format '{{.Key}}' | tail -1)" \
+  CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC
+```
 
 | Variable | Type | Default | Description | Reload |
 | --- | --- | --- | --- | --- |
@@ -466,7 +597,7 @@ once. A single process still ingests one network — the one named by
 
 | Variable | Type | Default | Description | Reload |
 | --- | --- | --- | --- | --- |
-| `HORIZON_URL` | URL | `https://horizon-testnet.stellar.org` | Stellar Horizon REST endpoint used by `sorotrail backfill` only. Live ingestion does not touch Horizon. | restart |
+| `HORIZON_URL` | URL | `https://horizon-testnet.stellar.org` | Stellar Horizon REST base URL used by `sorotrail backfill` only. Set it to a Horizon endpoint for the network you are backfilling, for example `HORIZON_URL=https://horizon.example.com` for a private instance. | restart |
 | `BACKFILL_RATE_RPS` | float | `10` | Pace against Horizon when backfilling. 10 req/s matches the public-instance cap; private deployments can lift this. | restart |
 
 ### GraphQL
@@ -481,6 +612,23 @@ once. A single process still ingests one network — the one named by
 | --- | --- | --- | --- | --- |
 | `METRICS_ENABLED` | bool | `false` | Enable metrics collection. | restart |
 | `ENABLE_METRICS` | bool | `false` | Expose the Prometheus `/metrics` endpoint. See also `METRICS_ENABLED`. | restart |
+
+### Mutual TLS (mTLS)
+
+| Variable | Type | Default | Description | Reload |
+| --- | --- | --- | --- | --- |
+| `MTLS_ENABLED` | bool | `false` | Require and verify client certificates on inbound HTTP API connections (`TLS_CERT_FILE`, `TLS_KEY_FILE`, and `TLS_CLIENT_CA_FILE` are required when `true`). `/health`, `/livez`, and `/readyz` remain reachable for Kubernetes probes. | restart |
+| `TLS_CERT_FILE` | string | empty | Path to the server PEM certificate file for the HTTP listener. Reloaded live from disk when the file changes. | restart |
+| `TLS_KEY_FILE` | string | empty | Path to the server PEM private key file for the HTTP listener. Reloaded live from disk when the file changes. | restart |
+| `TLS_CLIENT_CA_FILE` | string | empty | Path to the PEM CA bundle used to verify inbound client certificates when `MTLS_ENABLED=true`. Reloaded live from disk when the file changes. | restart |
+| `TLS_CLIENT_ALLOWED_IDENTITIES` | CSV | empty | Optional allowlist of client certificate identities (Subject CN, SAN URI such as `spiffe://...`, or SAN DNS name) permitted to call the API. Empty allows any certificate signed by `TLS_CLIENT_CA_FILE`. | restart |
+| `TLS_CLIENT_TENANT_MAP` | string | empty | Optional comma-separated `<cert_identity>=<tenant_name>` mappings for `MULTI_TENANT=true` deployments. Unmapped certificate identities are rejected with `403 Forbidden` (fail-closed). | restart |
+| `DB_TLS_CERT_FILE` | string | empty | Path to the client PEM certificate presented to PostgreSQL for outbound mTLS. Takes precedence over `sslcert` in `DATABASE_URL`. | restart |
+| `DB_TLS_KEY_FILE` | string | empty | Path to the client PEM private key presented to PostgreSQL for outbound mTLS. Takes precedence over `sslkey` in `DATABASE_URL`. | restart |
+| `DB_TLS_CA_FILE` | string | empty | Path to the PEM CA bundle used to verify the PostgreSQL server certificate. Takes precedence over `sslrootcert` in `DATABASE_URL`. | restart |
+| `ARCHIVE_TLS_CERT_FILE` | string | empty | Path to the client PEM certificate presented to the S3-compatible archive endpoint for outbound mTLS. | restart |
+| `ARCHIVE_TLS_KEY_FILE` | string | empty | Path to the client PEM private key presented to the S3-compatible archive endpoint for outbound mTLS. | restart |
+| `ARCHIVE_TLS_CA_FILE` | string | empty | Path to the PEM CA bundle used to verify the S3-compatible archive server certificate. | restart |
 
 With `ENABLE_METRICS=true`, the Prometheus `/metrics` endpoint exposes the
 pipeline metrics (`sorotrail_*`) in addition to the per-server HTTP
@@ -794,6 +942,8 @@ It is batched, resumable (Ctrl-C and re-run picks up where it stopped),
 idempotent, and safe to run against a live database while ingestion
 continues; a Postgres advisory lock prevents two replays at once.
 
+For the full documentation index, see [docs/README.md](docs/README.md).
+See [docs/replay.md](docs/replay.md) for flags, the summary output, the
 See [docs/replay.md](docs/replay.md) for the end-to-end workflow — sizing
 the job, dry-running it, spot-checking a single event, running it in chunks,
 and verifying the result — plus the flag reference, the summary output, the
@@ -1182,6 +1332,61 @@ Fetch a single event by its ID (the TOID-based identifier from the RPC).
 Shell
 
 curl -s localhost:8080/events/0001099511627776-0000000001
+
+### `GET /events/aggregate`
+
+Returns event counts grouped into buckets instead of individual events. It
+accepts the same event filters as `GET /events` — `contract_id`, `type`,
+`in_successful_call`, `topic`/`topic0`..`topic3`, `topic_contains`, `tx_hash`,
+`from_ledger`, `to_ledger`, `from_time`, and `to_time` — applied before
+bucketing.
+
+| Param | Example | Meaning |
+| --- | --- | --- |
+| `bucket` | `ledger` | Required. `ledger` counts events per ledger. Any other value is parsed as a Go duration (`1h`, `24h`) and counts events per wall-clock interval. |
+| `cursor`, `limit`, `order`, `order_by` | | Accepted but ignored: aggregation always returns every bucket in one response. |
+
+Each bucket is `{"bucket": "...", "count": N}`. Ledger buckets are decimal
+ledger numbers; time buckets are `YYYY-MM-DDTHH:MM:SS` timestamps aligned to
+the requested interval. Buckets with no events are omitted, and the array is
+ordered by bucket ascending.
+
+**Limits.** The `bucket` parameter is required; a missing or unparseable value
+is a `400`. Durations must be positive and are resolved to whole seconds, so
+sub-second intervals are not supported, and `d` is not a Go duration unit —
+use `24h` for a day. There is no server-side cap on the ledger or time range
+and no pagination: every event matching the filters is aggregated into the
+response. Narrow wide queries with the filters above; aggregation is treated
+as an expensive, rate-limited read.
+
+```sh
+# One bucket per ledger, restricted to a contract and a ledger range
+curl -s 'localhost:8080/events/aggregate?bucket=ledger&contract_id=CDLZ...CYSC&from_ledger=256000&to_ledger=256001'
+```
+
+```json
+{
+  "buckets": [
+    {"bucket": "256000", "count": 5},
+    {"bucket": "256001", "count": 3}
+  ]
+}
+```
+
+```sh
+# One bucket per day, restricted to a time range
+curl -s 'localhost:8080/events/aggregate?bucket=24h&from_time=2026-07-21T00:00:00Z&to_time=2026-07-23T00:00:00Z'
+```
+
+```json
+{
+  "buckets": [
+    {"bucket": "2026-07-21T00:00:00", "count": 42},
+    {"bucket": "2026-07-22T00:00:00", "count": 17}
+  ]
+}
+```
+
 ### `GET /contracts`
 
 Lists every indexed contract with per-contract activity: total event
@@ -2124,6 +2329,26 @@ be defined with a foreign key to `events(id)` and `ON DELETE CASCADE`. The
 pruner therefore deletes only from `events` and lets Postgres cascade the
 dependent rows; today's single-table DELETE is correct because no such
 table exists yet, and the contract is “derived tables ride along”.
+
+### Bulk event deletion
+
+The pruner is the routine path. For a one-off correction there is also an
+admin-only `DELETE /events?before_ledger=<ledger>` endpoint. It deletes
+every stored event with `ledger < before_ledger` in one unbatched
+statement, across every network, with no archive step and no
+`last_ingested_ledger` guard. It is not reversible; unlike the pruner it
+does not respect retention configuration, and it can race the auditor
+(which may re-ingest the range while the RPC still has it).
+
+| Method | Path | Authentication | Description |
+| --- | --- | --- | --- |
+| `DELETE` | `/events` | `X-API-Key: $API_KEY` | Deletes all events with `ledger < before_ledger` across all networks. Returns `{"deleted": N}`. |
+
+Use the [bulk event deletion runbook](docs/runbook.md#bulk-event-deletion-delete-events)
+before calling it: it covers the required export, the RPC retention check,
+archive coverage, auditor and backfill interaction, and post-delete
+verification.
+
 ## Contract metadata enrichment
 
 SoroTrail runs a background worker that enriches contracts with
@@ -2160,6 +2385,11 @@ SEP-41 token interface via RPC simulation.
 - **TTL-based refresh** — token metadata is re-fetched after
   `CONTRACT_META_TTL` (default 24h) so name/symbol changes (e.g. a token
   upgrade) are eventually picked up.
+- **Postgres-only** — the contract metadata table is Postgres-only. On a
+  ClickHouse backend the whole contract-metadata surface refuses with
+  `ErrUnsupported`, so the worker stands down instead of reporting success
+  while storing nothing, and the API answers 501 on the endpoints that need
+  it. See [ClickHouse backend support](docs/clickhouse.md).
 
 Disable enrichment entirely with `CONTRACT_META_ENABLED=false`.
 
@@ -2423,7 +2653,7 @@ to reinvent the same panels.
 | `sorotrail_rpc_call_duration_seconds` | Histogram | RPC call latency (HTTP round trip + parse). |
 | `sorotrail_db_write_duration_seconds` | Histogram | Database write latency (upsert, replace-in-range). |
 | `sorotrail_db_query_duration_seconds` | HistogramVec | Store operation latency, labelled by `operation` (Store method name). |
-| `sorotrail_db_operations_total` | CounterVec | Store operations, labelled by `operation` and `outcome` (`success` \| `error`). |
+| `sorotrail_db_operations_total` | CounterVec | Store operations, labelled by `operation` and `outcome` (`success` \| `error` \| `cancelled`). |
 | `sorotrail_ingestion_lag_ledgers` | Gauge | Ledgers behind the chain head. |
 | `sorotrail_event_batch_writes_total` | Counter | UpsertEvents calls issued by the ingester. |
 | `sorotrail_event_batch_size` | Gauge | Current adaptive batch size per write. |
@@ -2518,3 +2748,9 @@ promtool check rules deploy/prometheus/sorotrail-rules.yml
 ## License
 
 [Apache-2.0](LICENSE)
+
+token bucket before its quota is examined. Token buckets remain per-process to smooth bursts, but request quotas are stored in Postgres and enforced atomically across all replicas.
+
+## Quota Semantics Across Replicas
+
+Request quotas (`HOURLY_QUOTA` and `DAILY_QUOTA`) are enforced atomically across all replicas using Postgres-backed shared quota storage to ensure strict cost and contractual limits. Token buckets remain per-process to smooth request bursts. When using SQLite, quotas remain per-process (single-node by definition). If the shared store is unreachable, enforcement falls back according to the configured `QUOTA_FAIL_MODE` (open or closed), which is logged appropriately.

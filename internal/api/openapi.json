@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "SoroTrail API",
-    "description": "A contract event indexer for the Stellar/Soroban network. SoroTrail polls\na Stellar RPC endpoint, stores contract events durably in Postgres, and\nserves them back through a queryable HTTP API long after the RPC has\nforgotten them.\n\nJSON-producing operations accept the shared `pretty=true` query\nparameter to indent responses for human inspection; it does not change\nthe response data.\n",
+    "description": "A contract event indexer for the Stellar/Soroban network. SoroTrail polls\na Stellar RPC endpoint, stores contract events durably in Postgres, and\nserves them back through a queryable HTTP API long after the RPC has\nforgotten them.\n\nJSON-producing operations accept the shared `pretty=true` query\nparameter to indent responses for human inspection; it does not change\nthe response data.\n\nThe event, contract and address read operations answer conditional\nrequests. A 200 response carries a strong `ETag`, a hash of the exact\nresponse body, and a request that repeats it in `If-None-Match` gets\n`304 Not Modified` with no body when nothing has changed. The listing\noperations stay `Cache-Control: no-cache`, so a client revalidates on\nevery poll and the validator makes that revalidation cheap. `/health`\nand `/stats` change constantly and are never tagged.\n",
     "version": "0.2.0",
     "license": {
       "name": "Apache-2.0",
@@ -284,6 +284,9 @@
               "minimum": 1
             },
             "example": 256000
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "security": [
@@ -316,6 +319,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -850,6 +856,11 @@
         "tags": [
           "Admin"
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -887,6 +898,9 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -973,7 +987,7 @@
       "patch": {
         "operationId": "updateTenant",
         "summary": "Update a tenant",
-        "description": "Administrative endpoint, available only when MULTI_TENANT is enabled and gated behind the admin credential. PATCH semantics apply: fields omitted from the JSON object retain their stored values.",
+        "description": "Administrative endpoint, available only when MULTI_TENANT is enabled and gated behind the admin credential. PATCH semantics apply: fields omitted from the JSON object retain their stored values. An update that shortens the tenant's effective retention horizon is refused with 409 unless confirm_retention_shortening is true, and is recorded in the administrative audit log with the old and new horizon.",
         "tags": [
           "Admin"
         ],
@@ -989,6 +1003,9 @@
               "minimum": 1
             },
             "example": 1
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -1027,6 +1044,9 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -1067,6 +1087,9 @@
               "minimum": 1
             },
             "example": 1
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -1148,7 +1171,11 @@
                       "events_served": 67890,
                       "stream_seconds": 3600
                     }
-                  ]
+                  ],
+                  "watched_contracts": {
+                    "held": 7,
+                    "limit": 10
+                  }
                 }
               }
             }
@@ -1260,6 +1287,9 @@
               "minimum": 1
             },
             "example": 1
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -1295,6 +1325,9 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1303,6 +1336,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -1344,6 +1380,9 @@
               "pattern": "^C[A-Z2-7]{55}$"
             },
             "example": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -1373,6 +1412,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -1475,6 +1517,9 @@
               "minimum": 1
             },
             "example": 1
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -1512,6 +1557,9 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -1520,6 +1568,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -1550,6 +1601,9 @@
               "minimum": 1
             },
             "example": 7
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -1567,6 +1621,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -1638,6 +1695,11 @@
             "InstanceAPIKey": []
           }
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": false,
           "content": {
@@ -1688,8 +1750,14 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -1728,6 +1796,9 @@
               "minimum": 1
             },
             "example": 1
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -1742,6 +1813,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -2268,11 +2342,14 @@
       "get": {
         "operationId": "eventsCSV",
         "summary": "Export events as CSV",
-        "description": "Streaming CSV export of matching events. Pagination controls are intentionally ignored; the server walks the complete result set.",
+        "description": "Streaming export of matching events, as CSV or NDJSON (`format`). Pagination controls are intentionally ignored; the server walks the complete result set one page at a time, so memory stays flat however large it is.\nThe status is committed with the first row, so how an export ended is reported separately. A complete export sets the `X-Export-Status` trailer to `complete` and `X-Export-Rows` to the row count. An export that stops after rows were sent (a store failure, the server's request timeout, the client going away) aborts the connection instead of ending the body, so the client sees a transport error rather than a short file that looks whole. A failure before the first NDJSON row is an ordinary 500. `terminator=true` adds the same end marker in-band.\nCSV cells that a spreadsheet would execute as a formula (a leading `=`, `+`, `@`, tab or carriage return, or a `-` that is not a JSON number) are prefixed with a single quote. Columns are `id`, `ledger`, `type`, `tx_hash`, `topics` and `value`; `topics` and `value` are JSON documents written verbatim into one cell. Rows served count against the tenant's events-served usage.",
         "tags": [
           "Operations"
         ],
         "parameters": [
+          {
+            "$ref": "#/components/parameters/ExportTerminator"
+          },
           {
             "$ref": "#/components/parameters/ContractID"
           },
@@ -2717,22 +2794,40 @@
                     }
                   }
                 },
-                "example": {
-                  "contract_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
-                  "name": "Soroban Token",
-                  "symbol": "STOK",
-                  "decimals": 7,
-                  "event_count": 42,
-                  "type_breakdown": [
-                    {
-                      "type": "contract",
-                      "count": 38
-                    },
-                    {
-                      "type": "diagnostic",
-                      "count": 4
+                "examples": {
+                  "token_contract": {
+                    "summary": "Contract with cached token metadata",
+                    "value": {
+                      "contract_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+                      "name": "Soroban Token",
+                      "symbol": "STOK",
+                      "decimals": 7,
+                      "event_count": 42,
+                      "type_breakdown": [
+                        {
+                          "type": "contract",
+                          "count": 38
+                        },
+                        {
+                          "type": "diagnostic",
+                          "count": 4
+                        }
+                      ]
                     }
-                  ]
+                  },
+                  "plain_contract": {
+                    "summary": "Contract without cached token metadata",
+                    "value": {
+                      "contract_id": "CAAQEAYEAUDAOCAJBIFQYDIOB4IBCEQTCQKRMFYYDENBWHA5DYPSBFLM",
+                      "event_count": 19,
+                      "type_breakdown": [
+                        {
+                          "type": "contract",
+                          "count": 19
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -2751,6 +2846,9 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
           }
         }
       }
@@ -2759,11 +2857,14 @@
       "get": {
         "operationId": "contractExport",
         "summary": "Export a contract's events",
-        "description": "Streaming export of every stored event for one contract.",
+        "description": "Streaming export of every stored event for one contract in a closed ledger range, as CSV or NDJSON (`format`). It streams page by page and reports how it ended exactly as `GET /events.csv` does: the `X-Export-Status` and `X-Export-Rows` trailers on success, an aborted connection when it stops early, and `terminator=true` for an in-band end marker.",
         "tags": [
           "Operations"
         ],
         "parameters": [
+          {
+            "$ref": "#/components/parameters/ExportTerminator"
+          },
           {
             "name": "id",
             "in": "path",
@@ -2887,6 +2988,9 @@
               "pattern": "^C[A-Z2-7]{55}$"
             },
             "example": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -2935,14 +3039,23 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
@@ -3040,6 +3153,9 @@
               "pattern": "^C[A-Z2-7]{55}$"
             },
             "example": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -3071,11 +3187,191 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/contracts/{id}/spec/history": {
+      "get": {
+        "operationId": "listContractSpecOverrideHistory",
+        "summary": "List a contract's spec override history",
+        "description": "Lists every recorded change to a contract's spec override, newest first. Each entry records the spec that was in force, the API key prefix that made the change, and when — so \"did someone change the override?\" has an answer.\nAn entry with no `spec` is a tombstone: the override was deleted at that point rather than replaced. The history is append-only and is retained in full; it is never consulted when decoding an event.\nPaginated with an opaque cursor over the version id.",
+        "tags": [
+          "Operations"
+        ],
+        "security": [
+          {
+            "ManagementKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The contract whose override history is being read.",
+            "schema": {
+              "type": "string",
+              "pattern": "^C[A-Z2-7]{55}$"
+            },
+            "example": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of override history, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "versions",
+                    "count"
+                  ],
+                  "properties": {
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ContractSpecOverrideVersion"
+                      }
+                    },
+                    "count": {
+                      "type": "integer"
+                    },
+                    "cursor": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/contracts/{id}/spec/revert": {
+      "post": {
+        "operationId": "revertContractSpecOverride",
+        "summary": "Restore a previous contract spec override",
+        "description": "Restores a previous version of a contract's spec override, named by the `version` in the request body — the id of an entry in the override history.\nThe revert is itself a change, so it is recorded as a new history entry: the history stays append-only and keeps the whole sequence, including the way back.",
+        "tags": [
+          "Operations"
+        ],
+        "security": [
+          {
+            "ManagementKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The contract whose spec override is being restored.",
+            "schema": {
+              "type": "string",
+              "pattern": "^C[A-Z2-7]{55}$"
+            },
+            "example": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContractSpecOverrideRevertRequest"
+              },
+              "example": {
+                "version": 3
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The restored override",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "contract_id",
+                    "spec"
+                  ],
+                  "properties": {
+                    "contract_id": {
+                      "type": "string"
+                    },
+                    "spec": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "501": {
+            "$ref": "#/components/responses/NotImplemented"
           },
           "503": {
             "$ref": "#/components/responses/ServiceUnavailable"
@@ -3138,7 +3434,7 @@
       "get": {
         "operationId": "currentTenantUsage",
         "summary": "Usage for the calling tenant",
-        "description": "Recorded request, event-served and stream-time counters for the caller.",
+        "description": "Recorded request, event-served and stream-time counters for the caller, and how much of its watch-list cap it is using, so a tenant can see it is close before `POST /tenant/watch` starts returning 429.",
         "tags": [
           "Operations"
         ],
@@ -3176,7 +3472,11 @@
                       "events_served": 67890,
                       "stream_seconds": 3600
                     }
-                  ]
+                  ],
+                  "watched_contracts": {
+                    "held": 7,
+                    "limit": 10
+                  }
                 }
               }
             }
@@ -3259,6 +3559,11 @@
         "tags": [
           "Operations"
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -3292,6 +3597,9 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -3300,6 +3608,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -3329,6 +3640,9 @@
               "pattern": "^C[A-Z2-7]{55}$"
             },
             "example": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -3358,6 +3672,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -3461,6 +3778,9 @@
               ]
             },
             "example": "true"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -3483,8 +3803,14 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -3537,6 +3863,9 @@
               "type": "string"
             },
             "example": "testnet"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "security": [
@@ -3569,6 +3898,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -3705,6 +4037,9 @@
               "minimum": 1
             },
             "example": 42
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "security": [
@@ -3724,6 +4059,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -3846,6 +4184,11 @@
         "tags": [
           "Webhooks"
         ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -3891,11 +4234,17 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -4040,6 +4389,9 @@
               "minimum": 1
             },
             "example": 1
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "requestBody": {
@@ -4081,6 +4433,9 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
+          "413": {
+            "$ref": "#/components/responses/RequestEntityTooLarge"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -4089,6 +4444,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -4117,6 +4475,9 @@
               "minimum": 1
             },
             "example": 1
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
         "responses": {
@@ -4131,6 +4492,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "429": {
             "$ref": "#/components/responses/TooManyRequests"
@@ -4344,14 +4708,15 @@
       "Limit": {
         "name": "limit",
         "in": "query",
-        "description": "Page size. Out-of-range values are rejected rather than clamped, so\na caller asking for more than it may have finds out instead of\nsilently receiving a short page and assuming it reached the end.\n\nThe ceiling is 500. An operator can lower it with the API_MAX_LIMIT\nenvironment variable, so a deployment may reject a value this schema\npermits; the store never returns more than 500 rows in one page\nregardless.\n",
+        "description": "Page size. Out-of-range values are rejected rather than clamped, so\na caller asking for more than it may have finds out instead of\nsilently receiving a short page and assuming it reached the end.\n\nThe maximum is configurable at deploy time: API_MAX_LIMIT lowers the\nceiling to whatever the operator sets, and the store never returns\nmore than 500 rows in one page regardless.\n",
         "schema": {
           "type": "integer",
           "minimum": 1,
           "maximum": 500,
           "default": 50
         },
-        "example": 100
+        "example": 100,
+        "default": 50
       },
       "ContractsLimit": {
         "name": "limit",
@@ -4558,6 +4923,19 @@
         },
         "example": "true"
       },
+      "ExportTerminator": {
+        "name": "terminator",
+        "in": "query",
+        "description": "When \"true\", append an in-band end marker so a consumer that cannot read HTTP trailers can still tell a complete export from a truncated one: a final NDJSON line `{\"export\":{\"complete\":true,\"rows\":N}}`, or a final CSV record `#export-complete,N`. Absent or \"false\" leaves the rows exactly as before.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "true",
+            "false"
+          ],
+          "default": "false"
+        }
+      },
       "Pretty": {
         "name": "pretty",
         "in": "query",
@@ -4578,6 +4956,17 @@
           "type": "string"
         },
         "example": "\"0001099511627776-0000000001\""
+      },
+      "IdempotencyKey": {
+        "name": "Idempotency-Key",
+        "in": "header",
+        "description": "Optional caller-supplied token (up to 255 printable ASCII characters) for safe retries of write operations. Within the 24-hour retention window, repeating the same request with the same key replays the original status and body (`Idempotency-Replayed: true`) without re-running the mutation; reusing the key with a different method, path, or request body returns 409 Conflict (`CONFLICT`).",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "example": "550e8400-e29b-41d4-a716-446655440000"
       }
     },
     "headers": {
@@ -4627,6 +5016,21 @@
             "type": "string",
             "format": "date-time",
             "description": "When the key was revoked. Absent while the key is active."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the key expires and will no longer authenticate. Absent for non-expiring keys."
+          },
+          "last_used_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the key was last used to authenticate a request. Absent if the key has never been used."
+          },
+          "predecessor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "ID of the API key this key was created to rotate. Set only for keys created via the rotation endpoint; absent for independently-created keys."
           }
         },
         "required": [
@@ -4662,6 +5066,57 @@
           }
         }
       },
+      "ContractSpecOverrideRevertRequest": {
+        "type": "object",
+        "description": "Names the override-history entry to restore. The id is the one listed by GET /contracts/{id}/spec/history.",
+        "required": [
+          "version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "The id of the history entry to restore.",
+            "example": 3
+          }
+        }
+      },
+      "ContractSpecOverrideVersion": {
+        "type": "object",
+        "description": "One recorded change to a contract's spec override. The spec is absent for a tombstone entry, which means the override was deleted at that point rather than replaced.",
+        "required": [
+          "id",
+          "contract_id",
+          "api_key_prefix",
+          "created_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The version number. It is also the pagination cursor."
+          },
+          "contract_id": {
+            "type": "string",
+            "description": "The contract whose override changed."
+          },
+          "spec": {
+            "type": "object",
+            "description": "The override document that was in force. Absent for a tombstone entry."
+          },
+          "api_key_prefix": {
+            "type": "string",
+            "description": "The public prefix of the API key that made the change. The secret half of the key is never stored."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the change was recorded."
+          }
+        }
+      },
       "ErrorResponse": {
         "type": "object",
         "description": "Standard error envelope",
@@ -4669,10 +5124,37 @@
           "error": {
             "type": "string",
             "description": "Human-readable error message"
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable machine-readable error code",
+            "enum": [
+              "INVALID_PARAMETER",
+              "INVALID_CURSOR",
+              "RANGE_TOO_WIDE",
+              "LIMIT_EXCEEDED",
+              "INVALID_BODY",
+              "CONFIRMATION_REQUIRED",
+              "UNAUTHORIZED",
+              "FORBIDDEN",
+              "NOT_FOUND",
+              "CONFLICT",
+              "PAYLOAD_TOO_LARGE",
+              "QUOTA_EXCEEDED",
+              "RATE_LIMITED",
+              "INTERNAL_ERROR",
+              "UNSUPPORTED_OPERATION",
+              "SERVICE_UNAVAILABLE"
+            ]
+          },
+          "field": {
+            "type": "string",
+            "description": "Request parameter or JSON field that caused a validation error"
           }
         },
         "required": [
-          "error"
+          "error",
+          "code"
         ]
       },
       "HealthResponse": {
@@ -5281,10 +5763,32 @@
           }
         }
       },
+      "WatchHeadroom": {
+        "type": "object",
+        "description": "How much of a watch-list cap is in use. `limit` is null when there is no cap.",
+        "required": [
+          "held",
+          "limit"
+        ],
+        "properties": {
+          "held": {
+            "type": "integer",
+            "minimum": 0,
+            "example": 7
+          },
+          "limit": {
+            "type": "integer",
+            "nullable": true,
+            "minimum": 0,
+            "example": 10
+          }
+        }
+      },
       "UsagePage": {
         "type": "object",
         "required": [
-          "usage"
+          "usage",
+          "watched_contracts"
         ],
         "properties": {
           "usage": {
@@ -5292,6 +5796,26 @@
             "items": {
               "$ref": "#/components/schemas/TenantUsage"
             }
+          },
+          "watched_contracts": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WatchHeadroom"
+              }
+            ],
+            "description": "The tenant's own watch list: contracts held against its `max_watched_contracts`. `POST /tenant/watch` returns 429 once `held` reaches `limit`; a null `limit` means the tenant has no cap of its own (the instance-wide cap still applies)."
+          },
+          "instance_watch_list_full": {
+            "type": "boolean",
+            "description": "Tenant view only, and only when the instance has a watch-list cap. True when the instance-wide watch list is full, so adding a contract that no tenant already watches would be refused. The instance total is deliberately not given: it is aggregate usage across every tenant."
+          },
+          "instance_watched_contracts": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WatchHeadroom"
+              }
+            ],
+            "description": "Admin view only (`GET /admin/tenants/{id}/usage`): distinct contracts watched across the whole instance against `MULTI_TENANT_MAX_WATCHED`."
           }
         }
       },
@@ -5396,6 +5920,13 @@
             "format": "int32",
             "minimum": 0,
             "description": "Maximum number of contracts this tenant may watch."
+          },
+          "retention_max_age_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 3153600000,
+            "description": "The tenant's event-retention horizon in seconds. Omit or send 0 to inherit the instance default (RETENTION_MAX_AGE). A shared contract's events are kept for the longest horizon among the tenants entitled to it, and each tenant reads only within its own horizon. See docs/multi-tenancy.md#retention."
           }
         }
       },
@@ -5438,6 +5969,18 @@
             "format": "int32",
             "minimum": 0,
             "description": "Maximum number of contracts this tenant may watch."
+          },
+          "retention_max_age_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "maximum": 3153600000,
+            "description": "Replacement event-retention horizon in seconds; 0 clears the override so the tenant inherits the instance default again."
+          },
+          "confirm_retention_shortening": {
+            "type": "boolean",
+            "default": false,
+            "description": "Must be true when the update shortens the tenant's effective retention horizon. Shortening is irreversible once the next prune sweep runs, so without it the request is refused with 409."
           }
         }
       },
@@ -5547,6 +6090,18 @@
               {
                 "type": "integer",
                 "format": "int32"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "retention_max_age_seconds": {
+            "description": "The tenant's own event-retention horizon in seconds. Absent or null means it inherits the instance default.",
+            "oneOf": [
+              {
+                "type": "integer",
+                "format": "int64"
               },
               {
                 "type": "null"
@@ -6150,7 +6705,15 @@
         }
       },
       "BadRequest": {
-        "description": "The request could not be parsed or violates a documented constraint — a malformed identifier, an out-of-range limit, an unparseable cursor, or a JSON body the endpoint cannot decode. The message names the offending parameter.",
+        "description": "The request could not be parsed or violates a documented constraint — a malformed identifier (`INVALID_PARAMETER`), an out-of-range limit (`LIMIT_EXCEEDED`), an overly wide export span (`RANGE_TOO_WIDE`), an unparseable or mismatched cursor (`INVALID_CURSOR`), a missing ingestion-mode confirmation (`CONFIRMATION_REQUIRED`), or a JSON body the endpoint cannot decode (`INVALID_BODY`). The `field` property names the offending parameter when applicable.",
+        "x-error-codes": [
+          "INVALID_PARAMETER",
+          "INVALID_CURSOR",
+          "RANGE_TOO_WIDE",
+          "LIMIT_EXCEEDED",
+          "INVALID_BODY",
+          "CONFIRMATION_REQUIRED"
+        ],
         "content": {
           "application/json": {
             "schema": {
@@ -6160,7 +6723,10 @@
         }
       },
       "Unauthorized": {
-        "description": "No credential was presented, or the one presented is malformed,\nunknown or revoked.\n\nWhich credential is missing depends on the endpoint's security\nrequirement: endpoints requiring ManagementKey want the operator's\n`X-API-Key`, while everything else wants the tenant key and only\nrejects when the instance runs with MULTI_TENANT=true.\n",
+        "description": "No credential was presented, or the one presented is malformed,\nunknown or revoked (`UNAUTHORIZED`).\n\nWhich credential is missing depends on the endpoint's security\nrequirement: endpoints requiring ManagementKey want the operator's\n`X-API-Key`, while everything else wants the tenant key and only\nrejects when the instance runs with MULTI_TENANT=true.\n",
+        "x-error-codes": [
+          "UNAUTHORIZED"
+        ],
         "headers": {
           "WWW-Authenticate": {
             "description": "The authentication challenge, per RFC 7235 §4.1 — for example `Bearer realm=\"sorotrail\"`. Present on the tenant-authentication failures; the ManagementKey path answers without a challenge because it accepts no Bearer token.",
@@ -6181,7 +6747,10 @@
         }
       },
       "Forbidden": {
-        "description": "The credential is valid but does not entitle the caller to what it asked for: a disabled tenant, a non-admin calling an admin endpoint, or a request naming a contract outside the tenant's grants. Contract IDs are public on-chain identifiers, so a request for an ungranted contract is answered 403 rather than 404.",
+        "description": "The credential is valid but does not entitle the caller to what it asked for (`FORBIDDEN`): a disabled tenant, a non-admin calling an admin endpoint, or a request naming a contract outside the tenant's grants. Contract IDs are public on-chain identifiers, so a request for an ungranted contract is answered 403 rather than 404.",
+        "x-error-codes": [
+          "FORBIDDEN"
+        ],
         "content": {
           "application/json": {
             "schema": {
@@ -6191,7 +6760,10 @@
         }
       },
       "NotFound": {
-        "description": "The addressed resource does not exist, or is not visible to the caller. Event lookups answer 404 rather than 403 for an event the caller may not read, so the endpoint cannot be used as an existence oracle. The tenant and admin endpoints also answer 404 when the instance runs single-tenant and those routes are therefore inert.",
+        "description": "The addressed resource does not exist, or is not visible to the caller (`NOT_FOUND`). Event lookups answer 404 rather than 403 for an event the caller may not read, so the endpoint cannot be used as an existence oracle. The tenant and admin endpoints also answer 404 when the instance runs single-tenant and those routes are therefore inert.",
+        "x-error-codes": [
+          "NOT_FOUND"
+        ],
         "content": {
           "application/json": {
             "schema": {
@@ -6201,7 +6773,10 @@
         }
       },
       "Conflict": {
-        "description": "The request collides with the current state — a duplicate tenant name, or a tenant attempting to delete the account it is authenticated as.",
+        "description": "The request collides with the current state (`CONFLICT`) — a duplicate tenant name, a tenant attempting to delete the account it is authenticated as, or an `Idempotency-Key` reused with a different method, path, or request body within its retention window.",
+        "x-error-codes": [
+          "CONFLICT"
+        ],
         "content": {
           "application/json": {
             "schema": {
@@ -6224,7 +6799,11 @@
         }
       },
       "TooManyRequests": {
-        "description": "The caller exceeded its request quota, or asked to watch more\ncontracts than its quota allows.\n\nRate limiting is per client — keyed on the authenticated tenant where\none exists and on the client IP otherwise — and is only active when\nthe operator configured RATE_LIMIT_RPS or a per-tenant override. The\nprobe and scrape endpoints (/health, /livez, /readyz, /metrics) are\nnever rate limited, so throttling cannot blind an operator to the\nthrottling itself.\n",
+        "description": "The caller exceeded its request quota (`RATE_LIMITED`), or asked to\nwatch more contracts than its quota allows (`QUOTA_EXCEEDED`).\n\nRate limiting is per client — keyed on the authenticated tenant where\none exists and on the client IP otherwise — and is only active when\nthe operator configured RATE_LIMIT_RPS or a per-tenant override. The\nprobe and scrape endpoints (/health, /livez, /readyz, /metrics) are\nnever rate limited, so throttling cannot blind an operator to the\nthrottling itself.\n",
+        "x-error-codes": [
+          "QUOTA_EXCEEDED",
+          "RATE_LIMITED"
+        ],
         "headers": {
           "Retry-After": {
             "description": "Whole seconds to wait before retrying, per RFC 7231 §7.1.3. Always at least 1, and rounded up from the limiter's own wait-to-next-token estimate.",
@@ -6233,6 +6812,36 @@
               "minimum": 1,
               "examples": [
                 1
+              ]
+            }
+          },
+          "X-RateLimit-Limit": {
+            "description": "The caller's configured burst capacity.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "examples": [
+                20
+              ]
+            }
+          },
+          "X-RateLimit-Remaining": {
+            "description": "The caller's remaining request budget; always 0 on a 429.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "examples": [
+                0
+              ]
+            }
+          },
+          "X-RateLimit-Reset": {
+            "description": "Unix timestamp in seconds when the next request token is expected to become available, or the quota window resets.",
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "examples": [
+                1792512000
               ]
             }
           }
@@ -6245,8 +6854,24 @@
           }
         }
       },
+      "RequestEntityTooLarge": {
+        "description": "The request body exceeds the instance's configured limit (HTTP_REQUEST_BODY_LIMIT, `PAYLOAD_TOO_LARGE`). Reduce the body size and retry.",
+        "x-error-codes": [
+          "PAYLOAD_TOO_LARGE"
+        ],
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
       "InternalError": {
-        "description": "The request failed for a reason the caller cannot act on — a store or RPC failure, or a panic caught by the recovery middleware. The message is deliberately generic; the specifics are logged against the request's X-Request-ID rather than returned.",
+        "description": "The request failed for a reason the caller cannot act on (`INTERNAL_ERROR`) — a store or RPC failure, or a panic caught by the recovery middleware. The message is deliberately generic; the specifics are logged against the request's X-Request-ID rather than returned.",
+        "x-error-codes": [
+          "INTERNAL_ERROR"
+        ],
         "content": {
           "application/json": {
             "schema": {
@@ -6256,7 +6881,10 @@
         }
       },
       "NotImplemented": {
-        "description": "The endpoint exists but the feature behind it is not configured on this instance. Returned by the live event stream when the broadcaster is disabled.",
+        "description": "The endpoint exists but the feature behind it is not configured on this instance (`UNSUPPORTED_OPERATION`). Returned by the live event stream when the broadcaster is disabled, or when the store backend does not implement the capability.",
+        "x-error-codes": [
+          "UNSUPPORTED_OPERATION"
+        ],
         "content": {
           "application/json": {
             "schema": {
@@ -6266,7 +6894,10 @@
         }
       },
       "ServiceUnavailable": {
-        "description": "The endpoint is temporarily unusable or not configured on this instance. The management endpoints answer this when API_KEY is unset, failing closed so writes are never open on a misconfigured instance; /metrics answers it when no metrics collector is wired in.",
+        "description": "The endpoint is temporarily unusable or not configured on this instance (`SERVICE_UNAVAILABLE`). The management endpoints answer this when API_KEY is unset, failing closed so writes are never open on a misconfigured instance; /metrics answers it when no metrics collector is wired in.",
+        "x-error-codes": [
+          "SERVICE_UNAVAILABLE"
+        ],
         "content": {
           "application/json": {
             "schema": {

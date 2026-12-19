@@ -38,6 +38,18 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// QuotaStore defines the interface for shared quota persistence across replicas.
+type QuotaStore interface {
+	IncrementQuota(ctx context.Context, clientKey string, now time.Time, batchSize int) (int64, int64, error)
+}
+
+// WithQuotaStore configures a shared store for hourly and daily quotas.
+func WithQuotaStore(store QuotaStore) LimiterOption {
+	return func(l *RateLimiter) {
+		l.quotaStore = store
+	}
+}
+
 // exemptPaths are HTTP paths that bypass the limiter. /health is polled
 // by orchestrators and /metrics is scraped by Prometheus — throttling
 // either of those degrades observability without slowing an abuser.
@@ -59,6 +71,7 @@ type RateLimiter struct {
 
 	hourlyQuota int64
 	dailyQuota  int64
+	quotaStore  QuotaStore
 
 	// idleTTL is the wall-clock age beyond which an untouched bucket is
 	// evicted. sweepEvery is the cleanup tick. Both are tunable for tests
@@ -66,12 +79,21 @@ type RateLimiter struct {
 	idleTTL    time.Duration
 	sweepEvery time.Duration
 
+	// now supplies the wall clock. Tests inject it through WithClock so
+	// quota windows and idle eviction can be advanced without sleeping.
+	now func() time.Time
+
 	// resolve, when set, supplies a per-request bucket key and limits
 	// (the tenant path). Nil keeps the IP-keyed instance-wide behavior.
 	resolve LimitResolver
 
 	mu      sync.Mutex
 	buckets map[string]*bucketEntry
+	// quotas is deliberately separate from buckets: a full token bucket
+	// says nothing about a quota window. An idle client's bucket can be
+	// dropped to reclaim memory while its quota usage must still refuse
+	// the next request until the window closes.
+	quotas map[string]*quotaEntry
 
 	once sync.Once
 	stop chan struct{}
@@ -82,8 +104,15 @@ type RateLimiter struct {
 // its most recent observation. lastSeen uses atomic stores so the cleanup
 // sweeper can read it without holding the bucket-map mutex.
 type bucketEntry struct {
-	limiter   *rate.Limiter
-	lastSeen  atomic.Int64 // unix nanos
+	limiter  *rate.Limiter
+	lastSeen atomic.Int64 // unix nanos
+}
+
+// quotaEntry tracks one client's fixed-window quota usage. It is separate
+// from bucketEntry so idle-bucket eviction cannot reset the quota counters:
+// a client that exhausts DAILY_QUOTA and then goes quiet must still be
+// refused when it comes back inside the same day.
+type quotaEntry struct {
 	hourStart time.Time
 	dayStart  time.Time
 	hourUsed  int64
@@ -115,9 +144,28 @@ func WithSweepInterval(d time.Duration) LimiterOption {
 	}
 }
 
+// WithClock overrides the limiter's time source. It exists for tests that
+// need to advance past an idle TTL or a quota window without sleeping.
+// A nil function is ignored.
+func WithClock(now func() time.Time) LimiterOption {
+	return func(l *RateLimiter) {
+		if now != nil {
+			l.now = now
+		}
+	}
+}
+
 // LimitResolver derives a request's bucket identity and limits from the
 // request itself. ok=false falls back to the IP-keyed instance-wide limits.
-type LimitResolver func(r *http.Request) (key string, rps float64, burst int, ok bool)
+type LimitResolver interface {
+	Resolve(r *http.Request) (key string, rps float64, burst int, ok bool)
+}
+
+// LimitResolverFunc is an adapter that lets a plain function satisfy LimitResolver.
+type LimitResolverFunc func(r *http.Request) (key string, rps float64, burst int, ok bool)
+
+// Resolve implements LimitResolver.
+func (f LimitResolverFunc) Resolve(r *http.Request) (string, float64, int, bool) { return f(r) }
 
 // WithLimitResolver keys the limiter on something other than the source IP —
 // in practice, on the authenticated tenant.
@@ -132,7 +180,8 @@ func WithLimitResolver(f LimitResolver) LimiterOption {
 }
 
 // WithHourlyQuota sets the maximum number of requests a caller may issue in a
-// rolling one-hour window. Zero disables the quota.
+// fixed one-hour window that starts at the caller's first request. Zero
+// disables the quota.
 func WithHourlyQuota(limit int64) LimiterOption {
 	return func(l *RateLimiter) {
 		if limit >= 0 {
@@ -142,7 +191,8 @@ func WithHourlyQuota(limit int64) LimiterOption {
 }
 
 // WithDailyQuota sets the maximum number of requests a caller may issue in a
-// rolling 24-hour window. Zero disables the quota.
+// fixed 24-hour window that starts at the caller's first request. Zero
+// disables the quota.
 func WithDailyQuota(limit int64) LimiterOption {
 	return func(l *RateLimiter) {
 		if limit >= 0 {
@@ -165,7 +215,9 @@ func NewRateLimiter(rps float64, burst int, trustedProxy bool, opts ...LimiterOp
 		trusted:    trustedProxy,
 		idleTTL:    5 * time.Minute,
 		sweepEvery: 1 * time.Minute,
+		now:        time.Now,
 		buckets:    make(map[string]*bucketEntry),
+		quotas:     make(map[string]*quotaEntry),
 		stop:       make(chan struct{}),
 	}
 	for _, o := range opts {
@@ -205,7 +257,7 @@ func (l *RateLimiter) Start(ctx context.Context) {
 			case <-l.stop:
 				return
 			case <-ticker.C:
-				l.evictIdle(time.Now())
+				l.evictIdle(l.now())
 			}
 		}
 	}()
@@ -221,7 +273,9 @@ func (l *RateLimiter) Stop() {
 	l.wg.Wait()
 }
 
-// evictIdle drops buckets whose lastSeen is older than now-idleTTL.
+// evictIdle drops buckets whose lastSeen is older than now-idleTTL. It also
+// drops quota entries once every quota window they describe has closed, so
+// memory stays bounded without discarding counters that are still binding.
 // Returns the number of buckets evicted (used by tests).
 func (l *RateLimiter) evictIdle(now time.Time) int {
 	cutoff := now.Add(-l.idleTTL).UnixNano()
@@ -234,7 +288,24 @@ func (l *RateLimiter) evictIdle(now time.Time) int {
 			removed++
 		}
 	}
+	for k, q := range l.quotas {
+		if !l.quotaWindowLive(q, now) {
+			delete(l.quotas, k)
+		}
+	}
 	return removed
+}
+
+// quotaWindowLive reports whether q still holds usage that must be enforced.
+// A zero start means that window was never used and imposes nothing.
+func (l *RateLimiter) quotaWindowLive(q *quotaEntry, now time.Time) bool {
+	if l.hourlyQuota > 0 && !q.hourStart.IsZero() && now.Sub(q.hourStart) < time.Hour {
+		return true
+	}
+	if l.dailyQuota > 0 && !q.dayStart.IsZero() && now.Sub(q.dayStart) < 24*time.Hour {
+		return true
+	}
+	return false
 }
 
 // Size reports the number of buckets currently tracked. Useful for
@@ -243,6 +314,40 @@ func (l *RateLimiter) Size() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.buckets)
+}
+
+// quotaSize reports the number of quota entries currently tracked. It is
+// separate from Size because the two kinds of state expire independently.
+func (l *RateLimiter) quotaSize() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.quotas)
+}
+
+// InvalidateTenant evicts the rate-limiter token bucket for tenantID so a
+// quota change or tenant deletion on another replica takes effect immediately
+// without waiting for idleTTL eviction. Fixed-window quota usage counters in
+// l.quotas are deliberately retained so a tenant cannot reset a spent hourly
+// or daily quota via an admin update.
+func (l *RateLimiter) InvalidateTenant(tenantID int64) {
+	if l == nil || tenantID <= 0 {
+		return
+	}
+	key := "tenant:" + strconv.FormatInt(tenantID, 10)
+	l.mu.Lock()
+	delete(l.buckets, key)
+	l.mu.Unlock()
+}
+
+// ClearBuckets drops all cached token buckets (called when the cross-replica
+// invalidation listener reconnects and may have missed tenant updates).
+func (l *RateLimiter) ClearBuckets() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.buckets = make(map[string]*bucketEntry)
+	l.mu.Unlock()
 }
 
 // Middleware wraps next with the limiter. Returns next unchanged when
@@ -297,13 +402,13 @@ func (l *RateLimiter) Middleware(next http.Handler) http.Handler {
 		}
 		if l.quotaEnabled() {
 			l.mu.Lock()
-			remaining, retryAfter, ok := l.checkQuota(entry)
+			remaining, retryAfter, ok := l.checkQuota(r.Context(), key, l.now())
 			l.mu.Unlock()
 			if !ok {
 				l.writeLimited(w, retryAfter, burst)
 				return
 			}
-			l.setRateLimitHeaders(w, burst, remaining, time.Now().Add(retryAfter))
+			l.setRateLimitHeaders(w, burst, remaining, l.now().Add(retryAfter))
 		} else {
 			remaining := int64(lim.Tokens())
 			if remaining < 0 {
@@ -312,7 +417,7 @@ func (l *RateLimiter) Middleware(next http.Handler) http.Handler {
 			if remaining > int64(burst) {
 				remaining = int64(burst)
 			}
-			l.setRateLimitHeaders(w, burst, remaining, nextRateLimitReset(lim))
+			l.setRateLimitHeaders(w, burst, remaining, nextRateLimitReset(lim, l.now()))
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -331,7 +436,7 @@ func (l *RateLimiter) setRateLimitHeaders(w http.ResponseWriter, burst int, rema
 	}
 }
 
-func nextRateLimitReset(lim *rate.Limiter) time.Time {
+func nextRateLimitReset(lim *rate.Limiter, now time.Time) time.Time {
 	if lim == nil {
 		return time.Time{}
 	}
@@ -341,7 +446,7 @@ func nextRateLimitReset(lim *rate.Limiter) time.Time {
 	}
 	tokens := lim.Tokens()
 	if tokens >= 1 {
-		return time.Now().Add(time.Second)
+		return now.Add(time.Second)
 	}
 	wait := time.Duration(
 		(1.0 - tokens) / float64(limit) * float64(time.Second),
@@ -349,7 +454,7 @@ func nextRateLimitReset(lim *rate.Limiter) time.Time {
 	if wait <= 0 {
 		wait = time.Second
 	}
-	return time.Now().Add(wait)
+	return now.Add(wait)
 }
 
 // writeLimited sends a 429 with the standard error envelope and a
@@ -361,7 +466,7 @@ func (l *RateLimiter) writeLimited(w http.ResponseWriter, retryAfter time.Durati
 		secs = 1
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(secs))
-	l.setRateLimitHeaders(w, burst, 0, time.Now().Add(retryAfter))
+	l.setRateLimitHeaders(w, burst, 0, l.now().Add(retryAfter))
 	writeError(w, http.StatusTooManyRequests,
 		errors.New("rate limit exceeded; retry later"))
 }
@@ -370,15 +475,48 @@ func (l *RateLimiter) quotaEnabled() bool {
 	return l.hourlyQuota > 0 || l.dailyQuota > 0
 }
 
-func (l *RateLimiter) checkQuota(entry *bucketEntry) (remaining int64, retryAfter time.Duration, ok bool) {
-	now := time.Now()
+// checkQuota enforces the fixed quota windows for key and increments the
+// counters when the request is admitted. The caller holds l.mu.
+
+func (l *RateLimiter) checkQuota(ctx context.Context, key string, now time.Time) (remaining int64, retryAfter time.Duration, ok bool) {
+	if l.quotaStore != nil {
+		hUsed, dUsed, err := l.quotaStore.IncrementQuota(ctx, key, now, 1)
+		if err == nil {
+			q := l.quotas[key]
+			if q == nil {
+				q = &quotaEntry{}
+				l.quotas[key] = q
+			}
+			q.hourUsed = hUsed
+			q.dayUsed = dUsed
+			remaining = l.hourlyQuota - q.hourUsed
+			if l.dailyQuota > 0 {
+				dailyRemaining := l.dailyQuota - q.dayUsed
+				if l.hourlyQuota <= 0 || dailyRemaining < remaining {
+					remaining = dailyRemaining
+				}
+			}
+			if (l.hourlyQuota > 0 || l.dailyQuota > 0) && remaining < 0 {
+				remaining = 0
+			}
+			exceeded := (l.dailyQuota > 0 && q.dayUsed > l.dailyQuota) ||
+				(l.hourlyQuota > 0 && q.hourUsed > l.hourlyQuota)
+			return remaining, 0, !exceeded
+		}
+	}
+
+	q := l.quotas[key]
+	if q == nil {
+		q = &quotaEntry{}
+		l.quotas[key] = q
+	}
 	if l.hourlyQuota > 0 {
-		if entry.hourStart.IsZero() || now.Sub(entry.hourStart) >= time.Hour {
-			entry.hourStart = now
-			entry.hourUsed = 0
+		if q.hourStart.IsZero() || now.Sub(q.hourStart) >= time.Hour {
+			q.hourStart = now
+			q.hourUsed = 0
 		}
-		if entry.hourUsed >= l.hourlyQuota {
-			retryAfter = entry.hourStart.Add(time.Hour).Sub(now)
+		if q.hourUsed >= l.hourlyQuota {
+			retryAfter = q.hourStart.Add(time.Hour).Sub(now)
 			if retryAfter < 0 {
 				retryAfter = 0
 			}
@@ -386,23 +524,23 @@ func (l *RateLimiter) checkQuota(entry *bucketEntry) (remaining int64, retryAfte
 		}
 	}
 	if l.dailyQuota > 0 {
-		if entry.dayStart.IsZero() || now.Sub(entry.dayStart) >= 24*time.Hour {
-			entry.dayStart = now
-			entry.dayUsed = 0
+		if q.dayStart.IsZero() || now.Sub(q.dayStart) >= 24*time.Hour {
+			q.dayStart = now
+			q.dayUsed = 0
 		}
-		if entry.dayUsed >= l.dailyQuota {
-			retryAfter = entry.dayStart.Add(24 * time.Hour).Sub(now)
+		if q.dayUsed >= l.dailyQuota {
+			retryAfter = q.dayStart.Add(24 * time.Hour).Sub(now)
 			if retryAfter < 0 {
 				retryAfter = 0
 			}
 			return 0, retryAfter, false
 		}
 	}
-	entry.hourUsed++
-	entry.dayUsed++
-	remaining = l.hourlyQuota - entry.hourUsed
+	q.hourUsed++
+	q.dayUsed++
+	remaining = l.hourlyQuota - q.hourUsed
 	if l.dailyQuota > 0 {
-		dailyRemaining := l.dailyQuota - entry.dayUsed
+		dailyRemaining := l.dailyQuota - q.dayUsed
 		if l.hourlyQuota <= 0 || dailyRemaining < remaining {
 			remaining = dailyRemaining
 		}
@@ -417,7 +555,7 @@ func (l *RateLimiter) checkQuota(entry *bucketEntry) (remaining int64, retryAfte
 }
 
 func (l *RateLimiter) bucketEntryFor(key string, rps float64, burst int) *bucketEntry {
-	now := time.Now().UnixNano()
+	now := l.now().UnixNano()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if e, ok := l.buckets[key]; ok {
@@ -441,7 +579,7 @@ func (l *RateLimiter) limitsFor(r *http.Request) (key string, rps float64, burst
 	if l.resolve == nil {
 		return "", 0, 0, false
 	}
-	return l.resolve(r)
+	return l.resolve.Resolve(r)
 }
 
 // clientKey returns the rate-limit key for this request.

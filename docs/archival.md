@@ -1,15 +1,17 @@
-# Cold-tier archival (planned)
+# Cold-tier archival (design proposal)
 
-> **Status: planned — not implemented.** This document sketches the
-> proposed design for the cold-tier archival feature tracked in
-> [#41](https://github.com/sorotrail/SoroTrail/issues/41). Nothing in the
-> codebase implements it yet; no Go code, no migrations, no S3 / Parquet
-> dependencies. The goal of this PR is to put the design in writing so a
-> future implementation PR has a reference and reviewers can sign off on
-> the shape before code lands.
+> **Status: proposal; the production implementation is a limited first
+> version.** The design below sketches the broader cold-tier archival
+> feature tracked in [#41](https://github.com/sorotrail/SoroTrail/issues/41).
+> The current `internal/archive` package writes gzip-compressed NDJSON and
+> a JSON manifest to S3-compatible storage, but does not implement the
+> proposed Parquet format, database-tracked lifecycle, read-back checksum
+> verification, or retention interlock described here. Do not treat this
+> proposal as a description of current runtime guarantees.
 >
 > Treat every paragraph below as **proposed** and revisit during
-> implementation. Open decisions are called out at the bottom.
+> expansion of the implementation. Open decisions are called out at the
+> bottom.
 
 ## Why
 
@@ -76,6 +78,17 @@ have the same key.
 
 The `schema=v1/` directory level and the same field in each chunk's
 `manifest.json` are expected to agree. If they ever diverge — for
+
+## Chunk Compaction & Maintenance
+
+To mitigate high request costs, slow listing times, and read overhead caused by many small archived chunks, SoroTrail supports background chunk compaction.
+
+### Safety Properties
+
+1. **Concurrent Reader Safety**: Compaction updates the manifest atomically by writing a new manifest and swapping the pointer. Readers (queries or restores) see either the complete old chunk set or the complete new chunk set, never a half-updated state.
+2. **Idempotency & Resumability**: Compaction targets contiguous ledger ranges and can be safely re-run. Re-running a completed compaction inspects already-merged larger chunks and performs no unnecessary operations.
+3. **Verify-Then-Delete Ordering**: The merged chunk is fully written, verified against its manifest checksum, and registered in the manifest before any original chunks are removed. This ensures archived data is never permanently lost due to a faulty merge.
+4. **Bounded Memory**: Compaction streams chunk content through multi-writers without loading arbitrarily large data sets fully into RAM. For
 example, an older chunk was re-uploaded inconsistently during a
 v1→v2 migration — the archive is corrupt and must be re-exported;
 treat any schema mismatch as a hard error on read.

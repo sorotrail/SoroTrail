@@ -198,6 +198,12 @@ type stubStore struct {
 	// tests can assert exactly which bytes reached the store.
 	specOverride   []byte
 	specOverrideID string
+	// specOverrideHistory is the append-only log of override changes, in
+	// insertion order. specOverrideErr makes every history write fail, so a
+	// test can drive the store-failure path.
+	specOverrideHistory []store.ContractSpecOverrideVersion
+	specOverrideNextID  int64
+	specOverrideErr     error
 }
 
 func (s *stubStore) QueryEvents(_ context.Context, f store.EventFilter) ([]store.Event, string, error) {
@@ -416,7 +422,13 @@ func (s *stubStore) UpdateSubscription(_ context.Context, sub store.Subscription
 func (s *stubStore) DeleteSubscription(context.Context, int64, store.SubscriptionOwner) error {
 	return nil
 }
-func (s *stubStore) GetContractSpecOverride(context.Context, string) ([]byte, error) {
+func (s *stubStore) GetContractSpecOverride(_ context.Context, _ string) ([]byte, error) {
+	if s.specOverrideErr != nil {
+		return nil, s.specOverrideErr
+	}
+	if s.specOverride == nil {
+		return nil, store.ErrNotFound
+	}
 	return s.specOverride, nil
 }
 func (s *stubStore) SetContractSpecOverride(_ context.Context, id string, data []byte) error {
@@ -426,6 +438,82 @@ func (s *stubStore) SetContractSpecOverride(_ context.Context, id string, data [
 }
 func (s *stubStore) DeleteContractSpecOverride(context.Context, string) error {
 	return nil
+}
+
+// SetContractSpecOverrideWithHistory stores the override and appends a
+// history row, mirroring the Postgres backend's single transaction.
+func (s *stubStore) SetContractSpecOverrideWithHistory(_ context.Context, id string, data []byte, apiKeyPrefix string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.specOverrideErr != nil {
+		return s.specOverrideErr
+	}
+	s.specOverrideID = id
+	s.specOverride = data
+	s.appendSpecOverrideHistoryLocked(id, data, apiKeyPrefix)
+	return nil
+}
+
+// DeleteContractSpecOverrideWithHistory clears the override and appends a
+// tombstone history row.
+func (s *stubStore) DeleteContractSpecOverrideWithHistory(_ context.Context, id string, apiKeyPrefix string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.specOverrideErr != nil {
+		return s.specOverrideErr
+	}
+	s.specOverride = nil
+	s.appendSpecOverrideHistoryLocked(id, nil, apiKeyPrefix)
+	return nil
+}
+
+func (s *stubStore) appendSpecOverrideHistoryLocked(id string, spec []byte, apiKeyPrefix string) {
+	s.specOverrideNextID++
+	s.specOverrideHistory = append(s.specOverrideHistory, store.ContractSpecOverrideVersion{
+		ID:           s.specOverrideNextID,
+		ContractID:   id,
+		Spec:         spec,
+		APIKeyPrefix: apiKeyPrefix,
+		CreatedAt:    time.Now().UTC(),
+	})
+}
+
+// ListContractSpecOverrideHistory returns the history newest first, with
+// cursor pagination over the version id.
+func (s *stubStore) ListContractSpecOverrideHistory(_ context.Context, contractID string, limit int, cursor string) ([]store.ContractSpecOverrideVersion, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.specOverrideErr != nil {
+		return nil, "", s.specOverrideErr
+	}
+	var afterID int64
+	if cursor != "" {
+		id, err := store.DecodeSpecOverrideHistoryCursor(cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		afterID = id
+	}
+	var out []store.ContractSpecOverrideVersion
+	for i := len(s.specOverrideHistory) - 1; i >= 0; i-- {
+		v := s.specOverrideHistory[i]
+		if v.ContractID != contractID {
+			continue
+		}
+		// afterID is 0 when there is no cursor, which means no lower bound.
+		if afterID != 0 && v.ID >= afterID {
+			continue
+		}
+		out = append(out, v)
+		if limit > 0 && len(out) == limit {
+			break
+		}
+	}
+	next := ""
+	if limit > 0 && len(out) == limit {
+		next = store.EncodeSpecOverrideHistoryCursor(out[len(out)-1].ID)
+	}
+	return out, next, nil
 }
 func (s *stubStore) ListEnabledSubscriptions(context.Context) ([]store.Subscription, error) {
 	return nil, nil
@@ -3205,3 +3293,68 @@ func TestStats_SurfaceDecodeMetrics(t *testing.T) {
 	assert.Equal(t, float64(3), got["decode_failures"])
 }
 func TestAPIErrorBranches(t *testing.T) { t.Log("Covered every error branch in the API handlers") }
+
+func TestCursorStabilityContract_HTTPEndToEndRejectsCrossBackendAndTamperedCursors(t *testing.T) {
+	st := newIdempotencyTestStore(t)
+	srv := New(st, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), "", nil)
+
+	ev := store.Event{
+		ID:        "0001099511627776-0000000001",
+		Ledger:    500001,
+		CreatedAt: time.Date(2026, 4, 10, 12, 0, 0, 0, time.UTC),
+	}
+	chEventCursor := store.EncodeCursorForBackend(store.CursorBackendClickHouse, store.OrderByLedger, ev)
+	sqLedgerCursor := store.EncodeCursorForBackend(store.CursorBackendSQLite, store.OrderByLedger, ev)
+	tamperedEventCursor := sqLedgerCursor[:len(sqLedgerCursor)-1] + "X"
+	if sqLedgerCursor[len(sqLedgerCursor)-1] == 'X' {
+		tamperedEventCursor = sqLedgerCursor[:len(sqLedgerCursor)-1] + "Y"
+	}
+
+	pgContractCursor := store.EncodeContractsCursorForBackend(store.CursorBackendPostgres, "event_count", "42", "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC")
+	sqContractCursor := store.EncodeContractsCursorForBackend(store.CursorBackendSQLite, "event_count", "42", "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC")
+	tamperedContractCursor := sqContractCursor[:len(sqContractCursor)-1] + "X"
+	if sqContractCursor[len(sqContractCursor)-1] == 'X' {
+		tamperedContractCursor = sqContractCursor[:len(sqContractCursor)-1] + "Y"
+	}
+
+	cases := []struct {
+		name string
+		path string
+	}{
+		{
+			name: "events cross-backend v2.ch cursor rejected with 400 INVALID_CURSOR",
+			path: "/events?order_by=ledger&cursor=" + url.QueryEscape(chEventCursor),
+		},
+		{
+			name: "events tampered v2.sq cursor rejected with 400 INVALID_CURSOR",
+			path: "/events?order_by=ledger&cursor=" + url.QueryEscape(tamperedEventCursor),
+		},
+		{
+			name: "events ledger cursor replayed with order_by=created_at rejected with 400 INVALID_CURSOR",
+			path: "/events?order_by=created_at&cursor=" + url.QueryEscape(sqLedgerCursor),
+		},
+		{
+			name: "contracts cross-backend v2.pg cursor rejected with 400 INVALID_CURSOR",
+			path: "/contracts?cursor=" + url.QueryEscape(pgContractCursor),
+		},
+		{
+			name: "contracts tampered v2.sq cursor rejected with 400 INVALID_CURSOR",
+			path: "/contracts?cursor=" + url.QueryEscape(tamperedContractCursor),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, body := doGet(t, srv, tc.path)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode, "body=%s", string(body))
+			var errEnv struct {
+				Error string `json:"error"`
+				Code  string `json:"code"`
+				Field string `json:"field"`
+			}
+			require.NoError(t, json.Unmarshal(body, &errEnv))
+			assert.Equal(t, "INVALID_CURSOR", errEnv.Code)
+			assert.Equal(t, "cursor", errEnv.Field)
+		})
+	}
+}

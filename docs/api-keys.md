@@ -1,9 +1,9 @@
-# API Key Lifecycle and Scopes
+# Authentication: API Keys and OIDC Tokens
 
-SoroTrail protects its HTTP API with API keys. This document explains how keys
+SoroTrail protects its HTTP API with API keys and OIDC-issued tokens. This document explains how keys
 are generated, stored, and verified, how the initial administrative key is
 bootstrapped, the role and enforcement of scopes, how to execute zero-downtime key
-rotations, and the backend deployment constraints.
+rotations, the backend deployment constraints, and OIDC token authentication.
 
 - [Key format and storage](#key-format-and-storage)
 - [Where the first key comes from (bootstrap)](#where-the-first-key-comes-from-bootstrap)
@@ -12,7 +12,9 @@ rotations, and the backend deployment constraints.
 - [Under-scoped and unauthenticated responses](#under-scoped-and-unauthenticated-responses)
 - [Key rotation procedure](#key-rotation-procedure)
 - [Leaked key procedure](#leaked-key-procedure)
-- [Backend constraint: PostgreSQL only](#backend-constraint-postgresql-only)
+- [SQLite single-node authentication](#sqlite-single-node-authentication)
+- [Idempotency keys on write endpoints](#idempotency-keys-on-write-endpoints)
+- [OIDC token authentication](#oidc-token-authentication)
 - [Secret handling guidance](#secret-handling-guidance)
 
 ## Key format and storage
@@ -162,6 +164,25 @@ For further details on how scopes interact with tenants and caching, see
 
 ## Key rotation procedure
 
+To rotate a credential in production without downtime, follow an **overlapping rotation** workflow. This issues a successor key while keeping the predecessor valid for a configured overlap duration, recording their relationship and assigning an expiry to the outgoing predecessor so it automatically ceases to be valid after clients have migrated.
+
+### Overlapping rotation CLI procedure
+
+1. **Issue a successor key with an overlap expiry**:-
+   ```sh
+   sorotrail apikey rotate <predecessor-key-id> --expires-in 48h
+   ```
+   This generates a successor key, links it to the predecessor via `predecessor_id`, and sets `expires_at` on the predecessor.
+2. **Deploy the successor key**:-
+   Update client applications with the new successor plaintext key and deploy the changes.
+3. **Monitor last-used information**:-
+   Check key activity via `sorotrail apikey list` or database inspection to confirm that the old predecessor key has stopped receiving traffic before revoking it or letting its expiry elapse.
+4. **Revoke immediately or abandon**:-
+   - To finalize early: `sorotrail apikey revoke <predecessor-key-id>`
+   - To abandon rotation (keep predecessor valid, revoke successor): `sorotrail apikey abandon-rotation <successor-key-id>`
+
+### Legacy create-then-revoke procedure
+
 To rotate a credential in production without downtime, follow a
 **create-then-revoke** workflow with an overlap:
 
@@ -208,21 +229,71 @@ If an API key is committed to source control, leaked in logs, or otherwise compr
    If a bootstrap key was exposed, remove `MULTI_TENANT_BOOTSTRAP_KEY` from the
    environment configuration and restart the container.
 
-## Backend constraint: PostgreSQL only
+## SQLite single-node authentication
 
-> [!WARNING]
-> **API keys are not supported by the SQLite backend.**
-> 
-> The SQLite storage driver deliberately refuses all API key methods:
-> `CreateAPIKey`, `GetAPIKey`, `LookupAPIKeyByPrefix`, `ListAPIKeys`, and
-> `RevokeAPIKey` all return an unsupported backend error.
+SoroTrail supports secure API key authentication across both PostgreSQL and SQLite backends.
 
-The SQLite backend is intended for single-node embedded development. If you are
-running SoroTrail on SQLite:
-- Single-node authentication must be handled externally at your reverse proxy
-  (e.g., Caddy, NGINX, Envoy, or an API Gateway).
-- Any production deployment requiring multi-tenancy, per-tenant scopes, or
-  built-in API key management **must use PostgreSQL**.
+When deploying SoroTrail with SQLite (`DATABASE_URL=sqlite:./sorotrail.db`), API key
+authentication is fully supported. If no API keys are configured, SoroTrail logs a
+loud startup warning reminding operators to secure the deployment or run behind an
+authenticated reverse proxy.
+
+Any production deployment requiring multi-tenancy, per-tenant scopes, or advanced
+key management should use PostgreSQL.
+
+## Idempotency keys on write endpoints
+
+All SoroTrail write endpoints (`POST`, `PUT`, `PATCH`, and `DELETE`), including
+`POST /apikeys`, `POST /admin/tenants/{id}/keys`, `POST /subscriptions`, and
+`POST /watched-contracts`, accept an optional `Idempotency-Key` request header
+(printable ASCII, up to 255 characters).
+
+- **Replay on retry (`2xx` / `4xx`)**: When a write request succeeds or fails
+  with a deterministic `4xx` client error, SoroTrail stores the status code,
+  `Content-Type`, `Location`, and response body keyed by
+  `(scope_key, idempotency_key)` together with a SHA-256 hash of the HTTP
+  method, request path, and request body. Retrying the exact same request with
+  the same `Idempotency-Key` within the retention window returns the stored
+  response verbatim (including one-time plaintext API key secrets or generated
+  subscription IDs) without re-executing the handler, and sets
+  `Idempotency-Replayed: true`.
+- **Conflict on payload mismatch (`409 Conflict`)**: Reusing the same
+  `Idempotency-Key` with a different method, path, or request body within the
+  retention window returns `409 Conflict`.
+- **Concurrent in-flight requests**: Concurrent requests carrying the same
+  `(scope_key, idempotency_key)` coalesce onto a single execution so at most one
+  underlying write runs.
+- **Transient server failures (`5xx`)**: `5xx` responses are not cached; the
+  in-progress reservation is released so the client can safely retry with the
+  same `Idempotency-Key`.
+- **Retention window (24 hours)**: Stored idempotency records expire after 24
+  hours (`DefaultIdempotencyTTL = 24h`) and expired rows are pruned
+  opportunistically on write operations. Twenty-four hours covers automated
+  client retry budgets, webhook orchestrator backoffs, and CI/CD deployment
+  pipelines while bounding storage growth in `idempotency_keys`.
+
+## OIDC Token Authentication
+
+SoroTrail supports accepting OIDC-issued JSON Web Tokens (JWTs) alongside API keys. When OIDC authentication is enabled, clients may present an OIDC bearer token in the `Authorization` header.
+
+### Configuration
+
+OIDC authentication is off by default. It is configured via environment variables:
+
+- `OIDC_ENABLED=true` — Enables OIDC verification.
+- `OIDC_ISSUER=https://auth.example.com/issuer` — Expected token issuer (`iss` claim).
+- `OIDC_AUDIENCE=sorotrail-api` — Expected token audience (`aud` claim).
+- `OIDC_JWKS_URL=https://auth.example.com/.well-known/jwks.json` — URL to fetch JSON Web Key Set for signature verification.
+- `OIDC_CLAIM_TENANT=tenant` — Claim name used to resolve the tenant name.
+- `OIDC_CLAIM_SCOPES=scope` — Claim name used to determine scopes or permissions.
+
+### Security & Validation Rules
+
+- **Fail-closed validation**: Issuer, audience, expiration (`exp`), not-before (`nbf`), and cryptographic signature are strictly checked. If JWKS cannot be fetched or rotated keys cannot be resolved, verification fails.
+- **Clock skew**: A small clock skew tolerance is applied to handle slight time drifts between the provider and the SoroTrail instance.
+- **Key set caching**: The remote JSON Web Key Set is cached with a bounded lifetime and negative result caching, ensuring provider key rotations are picked up without requiring server restarts while preventing unbounded requests on unknown key IDs (`kid`).
+- **No credential leakage**: No token claims, keys, or raw secrets appear in logs or error messages.
+- **Simultaneous presentation rule**: If both an API key and an OIDC token are present, authentication evaluates them deterministically according to precedence rules.
 
 ## Secret handling guidance
 

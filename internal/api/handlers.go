@@ -40,45 +40,78 @@ import (
 	"github.com/sorotrail/sorotrail/internal/store"
 )
 
-// maxJSONBodyBytes caps a JSON request body decoded by decodeJSONBody.
-// Every body it serves is a small control-plane object, so anything larger
-// is a client error, not something to buffer.
-const maxJSONBodyBytes = 4 << 10
+// errBodyTooLarge marks an oversized request body so handlers can report
+// 413 instead of 400. readJSONBody wraps it when the body exceeds the
+// configured limit, and decodeJSONBody reports it as 413.
+var errBodyTooLarge = errors.New("request body exceeds the configured limit")
 
-// decodeJSONBody parses a single small JSON body (≤4 KiB), rejecting
-// unknown fields so a typo like {"contractID": "..."} doesn't fall
-// through with an empty contract_id and a confusing 400 from a later
-// check. On success dst is overwritten with the decoded value; on any
-// error it is left untouched. Error text never quotes the body's values.
-func decodeJSONBody(r *http.Request, dst any) error {
-	body, err := readJSONBody(r)
+// decodeJSONBody reads a single JSON request body into dst, enforcing the
+// server's configured request-body limit (s.httpRequestBodyLimit). On
+// success dst holds the decoded value and the method returns false. On
+// failure it writes 413 for an oversized body or 400 for malformed JSON,
+// unknown fields, trailing data, or an empty body — using the shared error
+// envelope — and returns true so the handler stops. dst is never left
+// half-populated: a failed decode publishes nothing, and error text never
+// quotes the body's values.
+//
+// Every handler that reads a JSON body goes through this method, so a
+// malformed request gets the same status and message no matter which route
+// serves it.
+func (s *Server) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	body, err := readJSONBody(r, s.EffectiveRequestBodyLimit(r))
 	if err != nil {
-		return err
+		if errors.Is(err, errBodyTooLarge) {
+			if !isDecompressedLimitError(err) {
+				s.recordPayloadRejection(r, "request_body")
+			}
+			writeError(w, http.StatusRequestEntityTooLarge, err)
+		} else {
+			writeError(w, http.StatusBadRequest, err)
+		}
+		return true
 	}
-	return decodeJSONBytes(body, dst)
+	if err := decodeJSONBytes(body, dst); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return true
+	}
+	return false
 }
 
-// readJSONBody reads the request body once, bounded by the same cap
-// decodeJSONBody applies. Handlers that must inspect the body more than
-// once (the spec-override PUT tries a wrapped and a bare shape) read it
-// here and decode from the returned bytes: r.Body is a stream, so every
-// reread would see an empty request.
-func readJSONBody(r *http.Request) ([]byte, error) {
+// readJSONBody reads the request body once, bounded by limit. Handlers that
+// must inspect the body more than once (the spec-override PUT tries a wrapped
+// and a bare shape) read it here and decode from the returned bytes: r.Body
+// is a stream, so every reread would see an empty request.
+func readJSONBody(r *http.Request, limit int64) ([]byte, error) {
 	// Server requests always carry a non-nil Body, so an absent body shows
 	// up as zero bytes below; the nil check covers hand-built requests.
 	if r.Body == nil {
 		return nil, errors.New("request body is empty")
 	}
 
-	// Read one byte past the cap so an oversized body is reported as too
-	// large instead of being truncated into a misleading "unexpected EOF".
-	// At most maxJSONBodyBytes+1 bytes are ever buffered.
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
+	var body []byte
+	var err error
+	if limit > 0 {
+		// Read one byte past the cap so an oversized body is reported as too
+		// large instead of being truncated into a misleading "unexpected EOF".
+		// At most limit+1 bytes are ever buffered. The body-limit middleware
+		// wraps r.Body in http.MaxBytesReader with the same limit, so its own
+		// "request body too large" error is normalized here too.
+		body, err = io.ReadAll(io.LimitReader(r.Body, limit+1))
+	} else {
+		body, err = io.ReadAll(r.Body)
+	}
 	if err != nil {
+		if isDecompressedLimitError(err) {
+			return nil, err
+		}
+		tooLarge := errors.Is(err, errBodyTooLarge) || strings.Contains(err.Error(), "request body too large")
+		if tooLarge {
+			return nil, fmt.Errorf("request body exceeds %d bytes: %w", limit, errBodyTooLarge)
+		}
 		return nil, fmt.Errorf("reading request body: %w", err)
 	}
-	if len(body) > maxJSONBodyBytes {
-		return nil, fmt.Errorf("request body exceeds %d bytes", maxJSONBodyBytes)
+	if limit > 0 && int64(len(body)) > limit {
+		return nil, fmt.Errorf("request body exceeds %d bytes: %w", limit, errBodyTooLarge)
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil, errors.New("request body is empty")
@@ -116,7 +149,24 @@ func decodeJSONBytes(body []byte, dst any) error {
 
 var cachePrivate atomic.Bool
 
+// SetCachePrivate sets whether API responses should be marked as private.
 func SetCachePrivate(v bool) { cachePrivate.Store(v) }
+
+var maxSparseFilterLedgerSpan atomic.Int64
+
+// SetMaxSparseFilterLedgerSpan configures the maximum ledger span allowed
+// when querying sparse JSONB topic filters (topic, topic_contains, topic0..topic3)
+// on /events and /contracts/{id}/events. A value <= 0 disables the API-level cap.
+func SetMaxSparseFilterLedgerSpan(span int64) {
+	maxSparseFilterLedgerSpan.Store(span)
+	store.SetMaxSparseFilterLedgerSpan(span)
+}
+
+// MaxSparseFilterLedgerSpan returns the currently configured maximum ledger
+// span for sparse JSONB topic filters.
+func MaxSparseFilterLedgerSpan() int64 {
+	return maxSparseFilterLedgerSpan.Load()
+}
 
 // tenantScoped mirrors Server.multiTenant for the package-level cache
 // helpers, which are plain functions and have no server to ask.
@@ -166,7 +216,9 @@ const (
 )
 
 type errorResponse struct {
-	Error string `json:"error"`
+	Error string    `json:"error"`
+	Code  ErrorCode `json:"code"`
+	Field string    `json:"field,omitempty"`
 }
 
 type eventsResponse struct {
@@ -513,6 +565,9 @@ func (s *Server) handleCountEvents(w http.ResponseWriter, r *http.Request) {
 
 	total, err := s.store.CountEvents(r.Context(), filter)
 	if err != nil {
+		if writePoolBudgetExhausted(w, err) {
+			return
+		}
 		loggerFromContext(r.Context()).Error("counting events", "error", err)
 		writeError(w, http.StatusInternalServerError, errors.New("counting events failed"))
 		return
@@ -570,6 +625,9 @@ func (s *Server) handleAggregateEvents(w http.ResponseWriter, r *http.Request) {
 
 	buckets, err := s.store.AggregateEvents(r.Context(), filter, bucket)
 	if err != nil {
+		if writePoolBudgetExhausted(w, err) {
+			return
+		}
 		loggerFromContext(r.Context()).Error("aggregating events", "error", err)
 		writeError(w, http.StatusInternalServerError, errors.New("aggregating events failed"))
 		return
@@ -666,7 +724,15 @@ func (s *Server) handleListEventsStream(w http.ResponseWriter, r *http.Request) 
 
 	events, cursor, qerr := s.store.QueryEvents(ctx, filter)
 
+	if errors.Is(qerr, store.ErrSparseFilterRangeTooWide) || errors.Is(qerr, store.ErrInvalidCursor) {
+		writeFilterError(w, qerr)
+		return
+	}
+
 	if qerr != nil {
+		if writePoolBudgetExhausted(w, qerr) {
+			return
+		}
 
 		loggerFromContext(ctx).Error("streaming events (first batch)", "error", qerr)
 
@@ -902,7 +968,15 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request, filter stor
 
 	}
 
+	if errors.Is(qerr, store.ErrSparseFilterRangeTooWide) {
+		writeFilterError(w, qerr)
+		return
+	}
+
 	if qerr != nil {
+		if writePoolBudgetExhausted(w, qerr) {
+			return
+		}
 
 		loggerFromContext(r.Context()).Error("querying events", "error", qerr)
 
@@ -1283,6 +1357,9 @@ func (s *Server) handleGetEvent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
+		if writePoolBudgetExhausted(w, err) {
+			return
+		}
 
 		loggerFromContext(r.Context()).Error("loading event", "id", id, "error", err)
 
@@ -1479,6 +1556,9 @@ func (s *Server) handleListContracts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		loggerFromContext(r.Context()).Error("listing contracts", "error", err)
+		if writePoolBudgetExhausted(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, errors.New("listing contracts failed"))
 		return
 	}
@@ -1613,6 +1693,9 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 
 	stats, err := s.assembleStats(r.Context())
 	if err != nil {
+		if writePoolBudgetExhausted(w, err) {
+			return
+		}
 		loggerFromContext(r.Context()).Error("loading stats", "error", err)
 		writeError(w, http.StatusInternalServerError, errors.New("loading stats failed"))
 		return
@@ -1626,7 +1709,11 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		stats.SpecCache = sc.SpecCacheStats()
 	}
 
-	s.getStatsCache().Put(key, stats, time.Now())
+	var tenantID int64
+	if p, ok := PrincipalFrom(r.Context()); ok && !p.Untenanted {
+		tenantID = p.Tenant.ID
+	}
+	s.getStatsCache().PutForTenant(tenantID, key, stats, time.Now())
 	writeCacheHeaders(w, cacheNoStore, 0, "")
 	writeJSON(w, http.StatusOK, stats)
 }
@@ -1798,12 +1885,8 @@ func (s *Server) handleAddWatchedChain(w http.ResponseWriter, r *http.Request) {
 
 	var req addWatchedRequest
 
-	if err := decodeJSONBody(r, &req); err != nil {
-
-		writeError(w, http.StatusBadRequest, err)
-
+	if s.decodeJSONBody(w, r, &req) {
 		return
-
 	}
 
 	if !config.ValidContractID(req.ContractID) {
@@ -2775,6 +2858,12 @@ func filterFromQuery(r *http.Request) (store.EventFilter, error) {
 		f.Limit = n
 	}
 
+	if span := maxSparseFilterLedgerSpan.Load(); span > 0 {
+		if err := store.ValidateSparseFilterRange(f, span); err != nil {
+			return f, err
+		}
+	}
+
 	return f, nil
 
 }
@@ -2807,44 +2896,74 @@ func (s *Server) syncStreamScope(ctx context.Context, sub *broadcast.Subscriptio
 	if every <= 0 {
 		every = DefaultStreamScopeSync
 	}
+	watchCh, unregister := s.registerStreamWatcher(p.Tenant.ID, p.KeyID)
 	go func() {
+		defer unregister()
 		ticker := time.NewTicker(every)
 		defer ticker.Stop()
+		refresh := func() bool {
+			if p.KeyID > 0 {
+				keys, err := s.tenants.ListTenantAPIKeys(ctx, p.Tenant.ID)
+				if err != nil {
+					loggerFromContext(ctx).Warn("refreshing stream api key", "tenant", p.Tenant.ID, "error", err)
+					return true
+				}
+				keyActive := false
+				for _, k := range keys {
+					if k.ID == p.KeyID && k.RevokedAt == nil {
+						keyActive = true
+						break
+					}
+				}
+				if !keyActive {
+					sub.SetScope(store.Scope{})
+					return false
+				}
+			}
+			// Re-read the tenant too, so a suspension (enabled=false)
+			// or a switch away from wildcard takes effect on open
+			// streams and not just on new requests.
+			tenant, err := s.tenants.GetTenant(ctx, p.Tenant.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				// Deleted mid-stream: revoke everything. The read loop
+				// sees an empty scope and the connection goes quiet
+				// rather than continuing to serve a tenant that no
+				// longer exists.
+				sub.SetScope(store.Scope{})
+				return false
+			}
+			if err != nil {
+				// Leave the existing scope in place on a transient
+				// database error: it was correct as of the last
+				// successful resolve, and widening or narrowing on a
+				// failed read would be guessing.
+				loggerFromContext(ctx).Warn("refreshing stream scope", "tenant", p.Tenant.ID, "error", err)
+				return true
+			}
+			if !tenant.Enabled {
+				sub.SetScope(store.Scope{})
+				return false
+			}
+			scope, err := s.tenantScope(ctx, tenant)
+			if err != nil {
+				loggerFromContext(ctx).Warn("refreshing stream scope", "tenant", p.Tenant.ID, "error", err)
+				return true
+			}
+			sub.SetScope(scope)
+			return true
+		}
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-watchCh:
+				if !refresh() {
+					return
+				}
 			case <-ticker.C:
-				// Re-read the tenant too, so a suspension (enabled=false)
-				// or a switch away from wildcard takes effect on open
-				// streams and not just on new requests.
-				tenant, err := s.tenants.GetTenant(ctx, p.Tenant.ID)
-				if errors.Is(err, store.ErrNotFound) {
-					// Deleted mid-stream: revoke everything. The read loop
-					// sees an empty scope and the connection goes quiet
-					// rather than continuing to serve a tenant that no
-					// longer exists.
-					sub.SetScope(store.Scope{})
+				if !refresh() {
 					return
 				}
-				if err != nil {
-					// Leave the existing scope in place on a transient
-					// database error: it was correct as of the last
-					// successful resolve, and widening or narrowing on a
-					// failed read would be guessing.
-					loggerFromContext(ctx).Warn("refreshing stream scope", "tenant", p.Tenant.ID, "error", err)
-					continue
-				}
-				if !tenant.Enabled {
-					sub.SetScope(store.Scope{})
-					return
-				}
-				scope, err := s.tenants.ScopeForTenant(ctx, tenant)
-				if err != nil {
-					loggerFromContext(ctx).Warn("refreshing stream scope", "tenant", p.Tenant.ID, "error", err)
-					continue
-				}
-				sub.SetScope(scope)
 			}
 		}
 	}()
@@ -3036,9 +3155,54 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = enc.Encode(v)
 }
 
-func writeError(w http.ResponseWriter, status int, err error) {
+// writePoolBudgetExhausted writes a retriable 503 Service Unavailable with a
+// Retry-After header when err wraps store.ErrPoolBudgetExhausted (#1231) or
+// store.ErrStoreUnavailable (#1282).
+func writePoolBudgetExhausted(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, store.ErrStoreUnavailable) {
+		retrySecs := 2
+		var unavailErr *store.StoreUnavailableError
+		if errors.As(err, &unavailErr) && unavailErr.RetryAfter > 0 {
+			if s := int(unavailErr.RetryAfter.Seconds()); s > 0 {
+				retrySecs = s
+			}
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retrySecs))
+		writeCacheHeaders(w, cacheNoStore, 0, "")
+		writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+			Error: "database is temporarily unavailable; retry after recovery backoff",
+			Code:  CodeServiceUnavailable,
+		})
+		return true
+	}
+	if !errors.Is(err, store.ErrPoolBudgetExhausted) {
+		return false
+	}
+	retrySecs := 1
+	var budgetErr *store.PoolBudgetExhaustedError
+	if errors.As(err, &budgetErr) && budgetErr.RetryAfter > 0 {
+		if s := int(budgetErr.RetryAfter.Seconds()); s > 0 {
+			retrySecs = s
+		}
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(retrySecs))
 	writeCacheHeaders(w, cacheNoStore, 0, "")
+	writeJSON(w, http.StatusServiceUnavailable, errorResponse{
+		Error: "database connection pool budget exhausted; retry after backpressure clears",
+		Code:  CodeServiceUnavailable,
+	})
+	return true
+}
 
-	writeJSON(w, status, errorResponse{Error: err.Error()})
-
+func writeError(w http.ResponseWriter, status int, err error) {
+	if writePoolBudgetExhausted(w, err) {
+		return
+	}
+	writeCacheHeaders(w, cacheNoStore, 0, "")
+	code, field, msg := classifyError(status, err)
+	writeJSON(w, status, errorResponse{
+		Error: msg,
+		Code:  code,
+		Field: field,
+	})
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/sorotrail/sorotrail/internal/config"
 	"github.com/sorotrail/sorotrail/internal/decode"
 	"github.com/sorotrail/sorotrail/internal/horizon"
+	"github.com/sorotrail/sorotrail/internal/rpc"
 	"github.com/sorotrail/sorotrail/internal/store"
 )
 
@@ -26,6 +27,8 @@ type backfillFlags struct {
 	fromLedger       int64
 	toLedger         int64
 	batchSize        int
+	workers          int
+	rangeSize        int64
 	rps              float64
 	horizonURL       string
 	includeFail      bool
@@ -72,6 +75,8 @@ flags:
 	fs.Int64Var(&f.toLedger, "to-ledger", 0, "last ledger to backfill (inclusive; 0 = no upper bound)")
 	fs.Int64Var(&f.toLedger, "to", 0, "alias for --to-ledger")
 	fs.IntVar(&f.batchSize, "batch-size", backfill.DefaultBatchSize, "transactions per Horizon page (max 200)")
+	fs.IntVar(&f.workers, "workers", backfill.DefaultWorkers, "concurrent backfill workers across ledger sub-ranges (default 1)")
+	fs.Int64Var(&f.rangeSize, "range-size", 0, "ledgers per sub-range when splitting work across workers (0 = adaptive)")
 	fs.Float64Var(&f.rps, "rps", 0, "horizon requests per second (overrides BACKFILL_RATE_RPS env)")
 	fs.StringVar(&f.horizonURL, "horizon-url", "", "horizon REST base URL (overrides HORIZON_URL env)")
 	fs.BoolVar(&f.includeFail, "include-failed", true, "include transactions whose tx-level result was failed")
@@ -94,6 +99,15 @@ flags:
 	}
 	if f.batchSize <= 0 || f.batchSize > 200 {
 		return backfillFlags{}, fmt.Errorf("--batch-size must be in 1..200, got %d", f.batchSize)
+	}
+	if f.workers <= 0 {
+		return backfillFlags{}, fmt.Errorf("--workers must be >= 1, got %d", f.workers)
+	}
+	if f.rangeSize < 0 {
+		return backfillFlags{}, fmt.Errorf("--range-size must be >= 0, got %d", f.rangeSize)
+	}
+	if (f.workers > 1 || f.rangeSize > 0) && f.toLedger <= 0 {
+		return backfillFlags{}, errors.New("--to-ledger is required when --workers > 1 or --range-size > 0")
 	}
 	return f, nil
 }
@@ -164,6 +178,8 @@ func runBackfill(args []string) error {
 		FromLedger:    f.fromLedger,
 		ToLedger:      f.toLedger,
 		BatchSize:     f.batchSize,
+		Workers:       f.workers,
+		RangeSize:     f.rangeSize,
 		HorizonURL:    hURL,
 		MinInterval:   minInterval,
 		IncludeFailed: f.includeFail,
@@ -292,44 +308,18 @@ func randInt(n int64) int64 {
 // isRetryableBackfillErr returns true for the small handful of Horizon
 // errors worth backing off and retrying. Anything else is fatal so a
 // real bug surfaces immediately.
+//
+// The transport classification is the one the RPC client uses
+// (rpc.IsTransientHTTP), so the two paths cannot drift apart: a DNS
+// blip that the ingester backs off from is also retried here.
 func isRetryableBackfillErr(err error) bool {
-	return errors.Is(err, horizon.ErrRateLimited) || !errors.Is(err, horizon.ErrNotFound) &&
-		isTransientHTTP(err)
-}
-
-// isTransientHTTP looks for HTTP/transport messages the standard Go
-// client returns when a connection drops or times out. We keep this
-// permissive: a misclassified non-retryable error just gets re-tried
-// once and surfaces on the second failure.
-func isTransientHTTP(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := err.Error()
-	for _, frag := range []string{
-		"connection reset",
-		"connection refused",
-		"EOF",
-		"timeout",
-		"temporary failure",
-	} {
-		if contains(s, frag) {
-			return true
-		}
-	}
-	return false
-}
-
-func contains(haystack, needle string) bool {
-	if len(needle) == 0 {
+	if errors.Is(err, horizon.ErrRateLimited) {
 		return true
 	}
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		if haystack[i:i+len(needle)] == needle {
-			return true
-		}
+	if errors.Is(err, horizon.ErrNotFound) {
+		return false
 	}
-	return false
+	return rpc.IsTransientHTTP(err)
 }
 
 // printBackfillSummary mirrors replay's printReplaySummary shape so
@@ -359,6 +349,13 @@ func printBackfillSummary(s backfill.Summary, dryRun bool) {
 `,
 		status, mode, s.PagesFetched, s.Transactions, s.Skipped, s.Failed,
 		s.Extracted, s.Inserted, s.ThroughLedger, s.Duration.Round(time.Millisecond))
+	if s.TotalRanges > 1 || len(s.FailedRanges) > 0 {
+		fmt.Printf("  ranges:         %d/%d completed (%d in-flight, %d failed)\n",
+			s.CompletedRanges, s.TotalRanges, s.InFlightRanges, len(s.FailedRanges))
+		for _, fr := range s.FailedRanges {
+			fmt.Printf("  failed range:   %s\n", fr.String())
+		}
+	}
 	if resumed != "" {
 		fmt.Printf("  %s\n", resumed[:len(resumed)-1])
 	}
