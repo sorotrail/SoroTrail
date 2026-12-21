@@ -88,7 +88,6 @@ func RealJitter(max time.Duration) time.Duration { return rand.N(max) }
 const DefaultRetentionLedgers uint32 = 17280
 
 // Options configure an Ingester.
-
 type Options struct {
 	// Clock supplies time and sleeping. Defaults to RealClock; simulations
 	// inject a virtual clock so a test can cover hours of ingestion without
