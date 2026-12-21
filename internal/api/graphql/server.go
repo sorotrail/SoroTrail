@@ -440,6 +440,8 @@ type SubscriptionManager struct {
 	closedCh      chan struct{}
 }
 
+// NewSubscriptionManager returns a SubscriptionManager with the given global and per-tenant connection limits.
+// Non-positive limits fall back to defaults.
 func NewSubscriptionManager(maxConns, maxTenantConn int, logger *slog.Logger) *SubscriptionManager {
 	if maxConns <= 0 {
 		maxConns = 1000
