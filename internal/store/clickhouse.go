@@ -239,6 +239,8 @@ func parseClickHouseConfig(raw string) (clickHouseConfig, error) {
 	return cfg, nil
 }
 
+// NewStoreFromURL constructs a Store implementation from a database connection URL
+// supporting clickhouse://, postgres://, and postgresql:// schemes.
 func NewStoreFromURL(databaseURL string) (Store, error) {
 	if strings.HasPrefix(databaseURL, "clickhouse://") {
 		cfg, err := parseClickHouseConfig(databaseURL)

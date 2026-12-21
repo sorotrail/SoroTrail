@@ -144,6 +144,9 @@ var (
 	specCacheSource SpecCacheStatsSource
 )
 
+// SetSpecCache registers the source of spec-cache metrics so /stats can
+// include them. Call it before ListenAndServe. A nil source hides the
+// /stats spec_cache field.
 func SetSpecCache(src SpecCacheStatsSource) {
 	specCacheMu.Lock()
 	specCacheSource = src
