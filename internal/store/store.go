@@ -475,6 +475,9 @@ type ContractStats struct {
 	TypeBreakdown []ContractEventTypeCount `json:"type_breakdown"`
 }
 
+// ContractsFilter holds the options for listing contracts: a contract ID
+// prefix, the sort key and order, a pagination cursor, a page limit, and
+// the caller's scope.
 type ContractsFilter struct {
 	ContractIDPrefix string
 	SortKey          string // "" | "contract_id" | "count" | "first_ledger" | "last_ledger" | "last_seen"
