@@ -32,6 +32,8 @@ type RetentionPruner struct {
 	opts  RetentionOptions
 }
 
+// NewRetentionPruner returns a pruner that deletes old events from st. It
+// uses DefaultRetentionPollInterval when opts.PollInterval is not positive.
 func NewRetentionPruner(st RetentionStore, log *slog.Logger, opts RetentionOptions) *RetentionPruner {
 	if opts.PollInterval <= 0 {
 		opts.PollInterval = DefaultRetentionPollInterval
