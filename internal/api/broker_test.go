@@ -375,6 +375,51 @@ func TestBroker_ConcurrentLifecycleRace(t *testing.T) {
 	assert.Greater(t, publishedCount.Load(), int64(0), "must have executed publishes concurrently")
 }
 
+// TestNewBroker_EdgeCases covers the boundaries of a freshly constructed
+// broker: publishing no events, publishing with nobody subscribed, and filling
+// a subscriber's buffer to exactly its capacity.
+func TestNewBroker_EdgeCases(t *testing.T) {
+	tests := []struct {
+		name        string
+		subscribers int
+		events      int
+	}{
+		{name: "empty batch delivers nothing", subscribers: 1, events: 0},
+		{name: "publish without subscribers is a no-op", subscribers: 0, events: 1},
+		{name: "exactly full buffer keeps the subscriber", subscribers: 1, events: subscriberBufferSize},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := NewBroker()
+			defer b.Shutdown()
+
+			channels := make([]<-chan store.Event, tt.subscribers)
+			for i := range channels {
+				ch, cancel := b.Subscribe(store.EventFilter{})
+				defer cancel()
+				channels[i] = ch
+			}
+
+			events := make([]store.Event, tt.events)
+			for i := range events {
+				events[i] = makeTestEvent(fmt.Sprintf("evt-%d", i), "CAAA", int64(i+1), "contract", `["t"]`)
+			}
+			b.Publish(events)
+
+			// Publish delivers synchronously into the buffers, so the
+			// lengths are settled by the time it returns.
+			assert.Len(t, b.subscribers, tt.subscribers, "no subscriber may be added or dropped")
+			for _, ch := range channels {
+				require.Len(t, ch, tt.events)
+				for i := range events {
+					assert.Equal(t, events[i], <-ch)
+				}
+			}
+		})
+	}
+}
+
 // TestBroker_NilSafety verifies that calling any method on a nil *Broker is safe.
 func TestBroker_NilSafety(t *testing.T) {
 	var b *Broker

@@ -64,7 +64,15 @@ curl -s http://localhost:8080/health
 
 Brings up Postgres and the indexer together — no external database required:
 
-docker compose --profile dev up --build
+```sh
+# Start the full stack in the background
+docker compose --profile dev up -d --build
+
+# Check that the API is up, then follow the indexer logs
+curl -s http://localhost:8080/health
+docker compose --profile dev logs -f indexer
+```
+
 This starts Postgres and the indexer against the public Stellar testnet RPC.
 Jaeger is also available for local traces. The API is on http://localhost:8080;
 watch the logs to see events flow in.
