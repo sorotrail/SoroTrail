@@ -3,6 +3,13 @@
 //
 // Run it through `make spec` after editing api/openapi.yaml. The conversion
 // itself lives in internal/specgen so the drift test can call it directly.
+//
+// Usage:
+//
+//	specgen [-in api/openapi.yaml] [-out internal/api/openapi.json]
+//
+// The values shown are the defaults. They are relative to the working
+// directory, so run it from the module root.
 package main
 
 import (

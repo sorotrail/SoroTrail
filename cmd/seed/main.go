@@ -7,6 +7,14 @@
 // identical. With -drop-first (the default) the events table is emptied first;
 // with -drop-first=false the run appends, and because event IDs are
 // deterministic, re-running with the same flags inserts nothing new.
+//
+// Usage:
+//
+//	seed [-db URL] [-count N] [-batch-size N] [-contracts N] [-drop-first=false] [-seed N]
+//
+// Without -db the target is DATABASE_URL, or the local development Postgres
+// when that is unset. Because -drop-first is on by default, check which
+// database that is before running.
 package main
 
 import (
