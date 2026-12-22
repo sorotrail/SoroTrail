@@ -10,6 +10,11 @@
 // It exits non-zero when a dependency the run demanded is missing: the
 // RequireEnv variable on a tool turns the report into a failure, which is
 // how CI asserts that the tests really ran.
+//
+// It takes no flags. From the module root:
+//
+//	go run ./cmd/testprereqs
+//	SOROTRAIL_REQUIRE_HELM=1 SOROTRAIL_REQUIRE_POSTGRES=1 go run ./cmd/testprereqs
 package main
 
 import (

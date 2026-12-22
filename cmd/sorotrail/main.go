@@ -1,13 +1,41 @@
 // Command sorotrail runs the SoroTrail indexer: a Stellar RPC event ingester
 // and a query API in one process.
 //
-// With no arguments it runs the indexer. Subcommands cover maintenance:
+// With no subcommand it runs the indexer; --dry-run fetches and logs what the
+// ingester would write, then exits without writing. Subcommands cover
+// maintenance.
 //
-//	sorotrail replay --from-ledger N [--to-ledger M]
-//	sorotrail apikey create|list|revoke
-//	sorotrail contracts add|list|remove
-//	sorotrail backfill --contract C... --from-ledger N [--to-ledger M]
-//	sorotrail migrate up|down|status [--steps N]
+// Stored events and ingestion:
+//
+//	replay           re-decode stored events with the current decoder
+//	backfill         ingest historical contract events from Horizon
+//	index-addresses  rebuild the address-to-event index from stored events
+//	loadtest         run the synthetic ingester load-test harness
+//
+// Access and watch list:
+//
+//	apikey           issue, list, and revoke API keys
+//	contracts        add, list, and remove watched contracts
+//
+// Database:
+//
+//	migrate          apply, roll back, or inspect database migrations
+//	migrate-status   report pending migrations without applying them
+//	schema-inspect   report migration state, partitions, and table sizes
+//	backup           snapshot configuration, checkpoints, and optional events
+//	restore          restore and verify a backup into a migrated database
+//
+// Diagnostics:
+//
+//	health           probe the API /health and exit nonzero on failure
+//	healthcheck      probe /health for the docker HEALTHCHECK directive
+//	preflight        run startup self-checks
+//	stats            print store stats as a table
+//	config           print the effective configuration, secrets redacted
+//	version          print the build version, commit, and build date
+//	completion       print a shell completion script (bash, zsh, fish)
+//
+// Run "sorotrail <subcommand> --help" for a subcommand's flags.
 package main
 
 import (
