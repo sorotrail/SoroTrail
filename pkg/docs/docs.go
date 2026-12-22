@@ -1,3 +1,6 @@
+// Package docs embeds the Swagger UI and the OpenAPI specification it renders,
+// and exposes them as an http.Handler so SoroTrail's API documentation can be
+// served without external assets.
 package docs
 
 import (

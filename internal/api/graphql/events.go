@@ -127,15 +127,23 @@ type ContractConnection struct {
 	TotalCount int32            `json:"totalCount"`
 }
 
-// EventEdge / TokenEventEdge / ContractEdge are the Relay edge wrappers.
+// EventEdge is the Relay edge wrapper for one event in an EventConnection,
+// pairing the event with its pagination cursor.
 type EventEdge struct {
 	Cursor string      `json:"cursor"`
 	Node   EventResult `json:"node"`
 }
+
+// TokenEventEdge is the Relay edge wrapper for one token event in a
+// TokenEventConnection, pairing the event and its decoded fields with its
+// pagination cursor.
 type TokenEventEdge struct {
 	Cursor string           `json:"cursor"`
 	Node   TokenEventResult `json:"node"`
 }
+
+// ContractEdge is the Relay edge wrapper for one watched contract in a
+// ContractConnection, pairing the contract with its cursor.
 type ContractEdge struct {
 	Cursor string         `json:"cursor"`
 	Node   ContractResult `json:"node"`

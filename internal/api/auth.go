@@ -504,15 +504,6 @@ func (s *Server) requireTenant(next http.Handler) http.Handler {
 	})
 }
 
-// TenantLimitResolver keys the rate limiter on the authenticated tenant,
-// applying the tenant's own overrides where set and the instance-wide
-// defaults otherwise.
-//
-// It returns ok=false for unauthenticated and untenanted requests, and for
-// tenants with no override on an instance that configured no default —
-// which sends them down the IP-keyed path, preserving exactly the pre-#48
-// behavior for deployments that never turn any of this on.
-
 // tenantResolver is a LimitResolver that keys on the authenticated tenant.
 type tenantResolver struct {
 	defaultRPS   float64
@@ -538,6 +529,14 @@ func (tr tenantResolver) Resolve(r *http.Request) (string, float64, int, bool) {
 	return "tenant:" + strconv.FormatInt(p.Tenant.ID, 10), rps, burst, true
 }
 
+// TenantLimitResolver returns a LimitResolver that keys the rate limiter on
+// the authenticated tenant, applying the tenant's own overrides where set and
+// the instance-wide defaults (defaultRPS and defaultBurst) otherwise.
+//
+// The resolver reports ok=false for unauthenticated and untenanted requests,
+// and for tenants with no override on an instance that configured no default —
+// which sends them down the IP-keyed path, preserving exactly the pre-#48
+// behavior for deployments that never turn any of this on.
 func TenantLimitResolver(defaultRPS float64, defaultBurst int) LimitResolver {
 	return tenantResolver{defaultRPS: defaultRPS, defaultBurst: defaultBurst}
 }
