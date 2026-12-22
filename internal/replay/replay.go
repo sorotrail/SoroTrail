@@ -70,6 +70,7 @@ func (o *Options) applyDefaults() {
 
 const maxLedger int64 = 1 << 40
 
+// Summary reports the counts and outcome of a replay run.
 type Summary struct {
 	Processed int64
 	Changed   int64
@@ -80,6 +81,7 @@ type Summary struct {
 	Duration  time.Duration
 }
 
+// Replayer replays stored ledger entries using the configured store and decoder.
 type Replayer struct {
 	store   Store
 	decoder decode.Decoder
