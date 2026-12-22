@@ -1,6 +1,8 @@
 // Command clientgen generates the versioned API client in pkg/client
 // from api/openapi.yaml — the source of truth for the HTTP API (the
 // same file internal/specgen renders into the served openapi.json).
+// With the default output path it also generates the Python client in
+// clients/python/sorotrail; -py-out selects a different Python path.
 //
 // Run it through `make client` after editing the spec; pkg/client's
 // drift test fails the build when the committed client no longer matches

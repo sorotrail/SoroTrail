@@ -331,6 +331,16 @@ multi-variable edit is never half-applied in silence.
 | `RPC_JITTER` | bool | `true` | Randomize each computed backoff to [0.5×, 1.5×) so concurrent retries don't thundering-herd the endpoint. Never applied to a provider's `Retry-After` hint. | restart |
 | `RPC_HTTP_TIMEOUT` | duration | `30s` | Timeout on the underlying HTTP client's RPC requests. Raise for a slow private RPC endpoint. | restart |
 
+For example, to index mainnet through your own RPC provider with a higher
+request rate:
+
+```sh
+NETWORK=mainnet \
+RPC_URL=https://your-mainnet-rpc.example \
+RPC_RATE_LIMIT=25 \
+make run
+```
+
 #### Multi-network model (issue #537)
 
 SoroTrail is **multi-network**: every network-scoped table is keyed by a
