@@ -21,6 +21,8 @@ func NewBudgetedClient(inner rpc.Client, b *rpc.Budget) rpc.Client {
 	return &budgetedClient{inner: inner, budget: b}
 }
 
+// GetEvents fetches a page of contract events from the network, reserving a
+// token from the audit budget pool first.
 func (c *budgetedClient) GetEvents(ctx context.Context, req rpc.GetEventsRequest) (rpc.GetEventsResponse, error) {
 	if err := c.budget.WaitAudit(ctx); err != nil {
 		return rpc.GetEventsResponse{}, err

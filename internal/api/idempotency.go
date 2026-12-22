@@ -443,6 +443,8 @@ func newIdempotencyResponseRecorder(w http.ResponseWriter) *idempotencyResponseR
 	}
 }
 
+// Header returns the recorder's buffered response headers, which reach the
+// underlying writer only when the recorded response is flushed.
 func (r *idempotencyResponseRecorder) Header() http.Header {
 	return r.headers
 }
