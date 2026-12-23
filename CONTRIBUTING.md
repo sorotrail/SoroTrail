@@ -73,6 +73,7 @@ The full, copy-pasteable setup and testing walkthrough lives in
 Per the issue, four coverage areas are required. They each have an
 explicit assertion against a real Postgres:
 
+
 | Area                                    | Test file                                       |
 |-----------------------------------------|-------------------------------------------------|
 | Migrations up from empty                | `internal/store/store_integration_test.go`       |
