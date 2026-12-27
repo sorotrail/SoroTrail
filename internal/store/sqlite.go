@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -76,9 +77,29 @@ func (s *SQLite) MaxSparseFilterLedgerSpan() int64 {
 
 var _ Store = (*SQLite)(nil)
 
+// OpenSQLite opens the database named by a sqlite:, sqlite3: or file: URL for
+// a serving process. WAL mode lets API reads proceed while the ingester
+// writes, and the busy timeout makes a second writer wait instead of failing
+// with SQLITE_BUSY. The caller closes the returned DB.
+func OpenSQLite(ctx context.Context, databaseURL string) (*sql.DB, error) {
+	dsn := parseSQLiteDSN(databaseURL)
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	db, err := sql.Open("sqlite", dsn+sep+"_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		return nil, fmt.Errorf("opening sqlite: %w", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("opening sqlite: %w", err)
+	}
+	return db, nil
+}
+
 // NewSQLite wraps a *sql.DB opened with the "sqlite" driver. The caller
-// owns the DB's lifecycle. Pragma settings for WAL mode and busy timeout
-// are applied automatically.
+// owns the DB's lifecycle and pragma settings; see OpenSQLite.
 func NewSQLite(db *sql.DB) *SQLite {
 	slog.Info("sqlite store initialized, quota enforcement is single-node in-process by definition")
 	return &SQLite{db: db}
@@ -673,7 +694,7 @@ func (s *SQLite) AggregateEvents(ctx context.Context, f EventFilter, bucket stri
 		where = append(where, "contract_id = "+arg(f.ContractID))
 	}
 	if len(f.Types) > 0 {
-		where = append(where, "type = ANY("+arg(f.Types)+")")
+		where = append(where, sqliteTypeIn("type", f.Types, arg))
 	}
 	if len(f.Topic) > 0 {
 		where = append(where, topicContainsExpr(arg(f.Topic)))
@@ -770,7 +791,7 @@ func (s *SQLite) CountEvents(ctx context.Context, f EventFilter) (int64, error) 
 		where = append(where, "contract_id = "+arg(f.ContractID))
 	}
 	if len(f.Types) > 0 {
-		where = append(where, "type = ANY("+arg(f.Types)+")")
+		where = append(where, sqliteTypeIn("type", f.Types, arg))
 	}
 	if len(f.Topic) > 0 {
 		where = append(where, topicContainsExpr(arg(f.Topic)))
@@ -845,7 +866,7 @@ func (s *SQLite) QueryAddressEvents(ctx context.Context, address string, f Event
 		where = append(where, "e.contract_id = "+arg(f.ContractID))
 	}
 	if len(f.Types) > 0 {
-		where = append(where, "e.type = ANY("+arg(f.Types)+")")
+		where = append(where, sqliteTypeIn("e.type", f.Types, arg))
 	}
 	if f.FromLedger > 0 {
 		where = append(where, "e.ledger >= "+arg(f.FromLedger))
@@ -1144,8 +1165,13 @@ func (s *SQLite) CountEventsBefore(ctx context.Context, maxLedger int64, beforeT
 }
 
 func (s *SQLite) GetAddressSummary(ctx context.Context, address string) (AddressSummary, error) {
-	var sum AddressSummary
-	sum.Address = address
+	// An address with no events still yields one aggregate row, holding
+	// NULLs, so every column is scanned through a nullable type.
+	var (
+		first, last sql.NullInt64
+		count       int64
+		contracts   sql.NullString
+	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
 			min(e.ledger),
@@ -1155,14 +1181,22 @@ func (s *SQLite) GetAddressSummary(ctx context.Context, address string) (Address
 		FROM events e
 		INNER JOIN event_addresses ea ON ea.event_id = e.id
 		WHERE ea.address = ?`, address,
-	).Scan(&sum.FirstSeenLedger, &sum.LastSeenLedger, &sum.EventCount, &sum.DistinctContracts)
-	if err == sql.ErrNoRows {
-		return sum, ErrNotFound
-	}
+	).Scan(&first, &last, &count, &contracts)
 	if err != nil {
 		return AddressSummary{}, fmt.Errorf("loading address summary for %s: %w", address, err)
 	}
-	return sum, nil
+	if count == 0 {
+		return AddressSummary{Address: address}, ErrNotFound
+	}
+	ids := strings.Split(contracts.String, ",")
+	sort.Strings(ids)
+	return AddressSummary{
+		Address:           address,
+		FirstSeenLedger:   first.Int64,
+		LastSeenLedger:    last.Int64,
+		EventCount:        count,
+		DistinctContracts: ids,
+	}, nil
 }
 
 func (s *SQLite) LedgerRangeCensus(ctx context.Context, fromLedger, toLedger int64, idsOnly bool) ([]LedgerCensus, error) {
@@ -2303,4 +2337,14 @@ func (s *SQLite) ListContractCursors(ctx context.Context) ([]ContractCursor, err
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// sqliteTypeIn renders an event-type filter. SQLite has no ANY(), and the
+// driver cannot bind a slice, so each type gets its own placeholder.
+func sqliteTypeIn(column string, types []string, arg func(any) string) string {
+	ph := make([]string, 0, len(types))
+	for _, t := range types {
+		ph = append(ph, arg(t))
+	}
+	return column + " IN (" + strings.Join(ph, ", ") + ")"
 }

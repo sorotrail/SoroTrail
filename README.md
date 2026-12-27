@@ -22,6 +22,76 @@ HTTP API long after the RPC has forgotten them.
  Stellar RPC ──getEvents──▶ ingester ──▶ Postgres/SQLite ◀── HTTP API ◀── you
 ```
 
+## How to run
+
+You need [Go](https://go.dev/doc/install) and an internet connection. No
+Docker, database server, API key or wallet.
+
+```sh
+git clone https://github.com/sorotrail/SoroTrail.git
+cd SoroTrail
+go run ./cmd/sorotrail demo
+```
+
+The first run downloads dependencies and compiles. The demo then indexes
+Stellar testnet into `sorotrail-demo.db` (SQLite) and serves the API on
+`127.0.0.1:8080`. In a second terminal:
+
+```sh
+curl "http://127.0.0.1:8080/events?contract_id=CCYM4EB2MUU6UWSS737K47EOAXCUF334UPWDBKEKKNR35PAV7GSLTCQH"
+curl "http://127.0.0.1:8080/addresses/GBZVHLO3734SLQIS4UZ6COC5ZVSCOED5X2KO35XM25BWCEMGKGF3H36L/summary"
+curl "http://127.0.0.1:8080/stats"
+```
+
+Or browse the API at <http://127.0.0.1:8080/docs>. To use another port, set
+`HTTP_ADDR`, for example `HTTP_ADDR=127.0.0.1:9090`.
+
+The public testnet RPC keeps events for about 7 days. After the demo contract's
+events age out, the demo says so and indexes live testnet events instead. The
+transactions below stay verifiable on a block explorer until testnet is next
+reset.
+
+## Verify it on testnet
+
+The demo uses a Stellar Asset Contract for a test asset, `TRAIL`, created for
+this demo. SoroTrail itself is off-chain infrastructure and has no contract of
+its own.
+
+Contract:
+[`CCYM4EB2MUU6UWSS737K47EOAXCUF334UPWDBKEKKNR35PAV7GSLTCQH`](https://stellar.expert/explorer/testnet/contract/CCYM4EB2MUU6UWSS737K47EOAXCUF334UPWDBKEKKNR35PAV7GSLTCQH)
+
+| Action | Transaction |
+|---|---|
+| Deploy | [`dc15df4d…d92d123`](https://stellar.expert/explorer/testnet/tx/dc15df4d47b658889e0d26ea1d8f274b437c28abfdfca28df096eb0ccf92d123) |
+| Mint | [`686047c5…1abe4d`](https://stellar.expert/explorer/testnet/tx/686047c52bd6b5c35cd1b47b00dd2f374250f9c803e32880035b48f35b1abe4d) |
+| Transfer | [`7ddda7ca…d4b3c4`](https://stellar.expert/explorer/testnet/tx/7ddda7ca986f9597c2a672a67bf89b74cf54ee5ee247a18fb62f710858d4b3c4) |
+| Transfer back | [`471de6c4…92e765`](https://stellar.expert/explorer/testnet/tx/471de6c4d809049b7320c32729a99e5e9576828d3eb828f1c27953b3bb92e765) |
+| Burn | [`c1255a9c…e8a0cd`](https://stellar.expert/explorer/testnet/tx/c1255a9c6bf386ce461dffd607bcd527de4ab817b95ac9a9e2b316e53fe8a0cd) |
+
+## Who it is for
+
+Teams building on Soroban who need contract history that outlives the RPC:
+wallet and dapp backends showing account activity, analytics and accounting
+jobs, auditors reconstructing what a contract did, and notification services
+that cannot afford to miss an event. SoroTrail is self-hosted, so the data
+stays in your own database.
+
+## What is unfinished
+
+- `in_successful_call` is always `false` with the current testnet RPC, which no
+  longer returns the field it is read from. Do not rely on it.
+- SQLite is for local use and small deployments. Some operations, such as
+  `/contracts/{id}/stats`, return `501 Not Implemented`; use Postgres for them.
+- The ClickHouse backend is not production-ready and the indexer refuses to
+  start with it.
+- In a full test run on Windows, five tests failed in `internal/config`,
+  `internal/store` and `pkg/client`. CI runs on Linux.
+
+SoroTrail predates Stellar Hacks: Full Orbit. Work done for the hackathon: the
+`demo` command, SQLite support in the running indexer (startup, address index,
+type filter and address summary), the network label on watched-contract events,
+and this testnet walkthrough.
+
 ## Community
 
 We welcome contributors and expect all participants to follow our
@@ -37,28 +107,6 @@ make test
 ## Quickstart
 text
 
-
-### Published image (fastest)
-
-Tagged releases publish a multi-arch (amd64/arm64) image to GHCR. Point it at
-a Postgres you already have:
-
-```sh
-docker run --rm -p 8080:8080 \
-  -e DATABASE_URL='postgres://user:pass@host:5432/sorotrail?sslmode=disable' \
-  -e RPC_URL='https://soroban-testnet.stellar.org' \
-  ghcr.io/sorotrail/sorotrail:latest
-```
-
-Pin a specific release with a version tag instead of `latest`, e.g.
-`ghcr.io/sorotrail/sorotrail:v1.2.0`. See [Configuration](#configuration) for
-the full list of environment variables.
-
-Check that the container is serving requests:
-
-```sh
-curl -s http://localhost:8080/health
-```
 
 ### Docker Compose (full stack)
 

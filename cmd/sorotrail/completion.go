@@ -29,6 +29,7 @@ var completionCommands = []completionCommand{
 	{"index-addresses", "rebuild the address to event inverted index"},
 	{"migrate", "apply, roll back, or inspect database migrations"},
 	{"healthcheck", "probe /health and exit (used by docker HEALTHCHECK)"},
+	{"demo", "run a zero-setup testnet demo with SQLite storage"},
 	{"schema-inspect", "report migration state, partitions, and table sizes"},
 	{"migrate-status", "report pending migrations without applying them"},
 	{"completion", "print a shell completion script"},
