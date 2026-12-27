@@ -11,3 +11,6 @@ coverage.out
 /lint_log.txt
 /patch_ingester.py
 /docs-issue-*.md
+
+# Demo database
+sorotrail-demo.db*

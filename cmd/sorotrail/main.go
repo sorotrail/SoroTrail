@@ -154,6 +154,8 @@ func dispatch(args []string) error {
 		return runWithArgs(args)
 	}
 	switch args[0] {
+	case "demo":
+		return runDemo()
 	case "replay":
 		return runReplay(args[1:])
 	case "apikey":
@@ -228,6 +230,7 @@ options:
   -h, --help           show this help message
 
 subcommands:
+  demo             run a zero-setup testnet demo with SQLite storage
   replay           re-decode stored events with the current decoder
                    (sorotrail replay --help)
   apikey           issue, list, and revoke API keys
@@ -374,6 +377,16 @@ func runService(dryRun bool) error {
 		}
 		return fmt.Errorf(
 			"clickhouse: the backend is not production-ready; use a postgres:// DATABASE_URL")
+	} else if isSQLiteURL(cfg.DatabaseURL) {
+		if cfg.ReplicaDatabaseURL != "" || cfg.EffectiveEncryptionKeySpec() != "" {
+			return fmt.Errorf("sqlite: read replicas and field-level encryption require a postgres:// DATABASE_URL")
+		}
+		db, err := store.OpenSQLite(ctx, cfg.DatabaseURL)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = db.Close() }()
+		st = store.NewSQLite(db)
 	} else {
 		dbTLS, _, tlsErr := cfg.OutboundDBTLSConfig(log)
 		if tlsErr != nil {
@@ -1243,4 +1256,14 @@ func redactURLUserinfo(raw string) string {
 		}
 	}
 	return u.String()
+}
+
+// isSQLiteURL reports whether databaseURL selects the SQLite backend.
+func isSQLiteURL(databaseURL string) bool {
+	for _, p := range []string{"sqlite:", "sqlite3:", "file:"} {
+		if strings.HasPrefix(databaseURL, p) {
+			return true
+		}
+	}
+	return false
 }

@@ -2250,6 +2250,7 @@ func (ing *Ingester) toStoreEvent(re rpc.Event) (store.Event, error) {
 	}
 	return store.Event{
 		ID:               re.ID,
+		Network:          ing.opts.Network,
 		ContractID:       re.ContractID,
 		Ledger:           int64(re.Ledger),
 		Type:             re.Type,
