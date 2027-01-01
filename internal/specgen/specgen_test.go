@@ -9,6 +9,60 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRender(t *testing.T) {
+	tests := []struct {
+		name    string
+		src     string
+		want    string
+		wantErr string
+	}{
+		{
+			name: "preserves key order, indentation and literal HTML characters",
+			src: `openapi: 3.0.0
+info:
+  title: Cats & Dogs <beta>
+tags: []
+`,
+			want: `{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Cats & Dogs <beta>"
+  },
+  "tags": []
+}
+`,
+		},
+		{
+			name:    "malformed YAML",
+			src:     "tags: [unfinished",
+			wantErr: "parsing spec:",
+		},
+		{
+			name:    "duplicate keys after converting response codes to strings",
+			src:     "responses:\n  200: ok\n  \"200\": duplicate\n",
+			wantErr: `converting spec: line 3: duplicate key "200"`,
+		},
+		{
+			name:    "YAML infinity cannot be encoded as JSON",
+			src:     "maximum: .inf",
+			wantErr: "encoding spec:",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := Render([]byte(tc.src))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+		})
+	}
+}
+
 func TestOrderedMap_MarshalJSON(t *testing.T) {
 	htmlValue := `https://example.com/spec?a=1&b=2 <ok>`
 
